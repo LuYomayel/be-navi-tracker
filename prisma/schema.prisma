@@ -464,6 +464,7 @@ model Goal {
   user           User               @relation(fields: [userId], references: [id], onDelete: Cascade)
   contributions  GoalContribution[]
   checkins       GoalCheckin[]
+  sessions      GoalSession[]
   activities     Activity[]
   tasks          Task[]
   projects       Project[]
@@ -490,6 +491,29 @@ model GoalCheckin {
   @@index([goalId])
   @@index([userId])
   @@map("goal_checkins")
+}
+
+// Sesion con dia y hora de un objetivo (kinesiologia, clase, entrenamiento):
+// va al calendario y se marca si fui o no.
+model GoalSession {
+  id          String   @id @default(cuid())
+  goalId      String
+  userId      String
+  title       String
+  date        String // YYYY-MM-DD
+  time        String // HH:MM (hora Argentina)
+  durationMin Int      @default(60)
+  location    String?
+  status      String   @default("planned") // planned | done | missed
+  note        String?  @db.Text
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  goal Goal @relation(fields: [goalId], references: [id], onDelete: Cascade)
+
+  @@index([goalId])
+  @@index([userId, date])
+  @@map("goal_sessions")
 }
 
 // Descarga: todo lo que quiero, por escrito, para clasificar despues
@@ -701,11 +725,13 @@ model CalendarEvent {
   endTime       DateTime
   allDay        Boolean   @default(false)
   color         String?
-  source        String    @default("manual") // "manual" | "google" | "goal"
+  source        String    @default("manual") // "manual" | "google" | "goal" | "session"
   syncedAt      DateTime?
 
-  // Fecha limite de un objetivo (source "goal"). Se borra con el objetivo.
-  goalId String?
+  // Fecha limite de un objetivo (source "goal") o una sesion suya (source
+  // "session", con sessionId). Se borra con el objetivo.
+  sessionId String?
+  goalId    String?
   goal   Goal?   @relation(fields: [goalId], references: [id], onDelete: Cascade)
 
   createdAt DateTime @default(now())
@@ -714,6 +740,7 @@ model CalendarEvent {
   @@index([userId])
   @@index([userId, startTime])
   @@index([goalId])
+  @@index([sessionId])
   @@map("calendar_events")
 }
 

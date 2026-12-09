@@ -227,7 +227,11 @@ export class GoogleCalendarService {
       // Las fechas limite de objetivos las escribe NaviTracker en Google: aca
       // no se pisan ni se borran (la fuente de verdad es el objetivo).
       const goalEvents = await this.prisma.calendarEvent.findMany({
-        where: { userId, source: 'goal', googleEventId: { not: null } },
+        where: {
+          userId,
+          source: { in: ['goal', 'session'] },
+          googleEventId: { not: null },
+        },
         select: { googleEventId: true },
       });
       const ownIds = new Set(goalEvents.map((e) => e.googleEventId));
@@ -313,14 +317,59 @@ export class GoogleCalendarService {
       transparency: 'transparent', // no te marca ocupado
     };
 
-    if (input.googleEventId) {
+    return this.upsertEvent(calendar, calendarId, input.googleEventId, requestBody);
+  }
+
+  /**
+   * Crea o actualiza en Google un evento con horario (una sesion de un
+   * objetivo). Devuelve el id del evento, o null si Google no esta conectado.
+   */
+  async pushTimedEvent(
+    userId: string,
+    input: {
+      googleEventId?: string | null;
+      title: string;
+      description?: string | null;
+      location?: string | null;
+      start: Date;
+      end: Date;
+    },
+  ): Promise<string | null> {
+    if (!this.oauth2Client) return null;
+    const connection = await this.prisma.googleCalendarConnection.findUnique({
+      where: { userId },
+    });
+    if (!connection) return null;
+
+    const tz = 'America/Argentina/Buenos_Aires';
+    return this.upsertEvent(
+      this.calendarApi(connection),
+      connection.calendarId || 'primary',
+      input.googleEventId,
+      {
+        summary: input.title,
+        description: input.description ?? undefined,
+        location: input.location ?? undefined,
+        start: { dateTime: input.start.toISOString(), timeZone: tz },
+        end: { dateTime: input.end.toISOString(), timeZone: tz },
+      },
+    );
+  }
+
+  private async upsertEvent(
+    calendar: any,
+    calendarId: string,
+    googleEventId: string | null | undefined,
+    requestBody: any,
+  ): Promise<string | null> {
+    if (googleEventId) {
       try {
         const res = await calendar.events.patch({
           calendarId,
-          eventId: input.googleEventId,
+          eventId: googleEventId,
           requestBody,
         });
-        return res.data.id ?? input.googleEventId;
+        return res.data.id ?? googleEventId;
       } catch (err: any) {
         // Lo borraron a mano en Google: se crea de nuevo.
         if (err?.code !== 404 && err?.code !== 410) throw err;
@@ -353,7 +402,7 @@ export class GoogleCalendarService {
     });
     // Las fechas de objetivos siguen en NaviTracker, ya sin su par en Google.
     await this.prisma.calendarEvent.updateMany({
-      where: { userId, source: 'goal' },
+      where: { userId, source: { in: ['goal', 'session'] } },
       data: { googleEventId: null },
     });
     await this.prisma.googleCalendarConnection

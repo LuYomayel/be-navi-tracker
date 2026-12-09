@@ -348,6 +348,46 @@ describe('GoogleCalendarService (sync y escritura)', () => {
     });
   });
 
+  describe('pushTimedEvent', () => {
+    it('crea un evento con horario en hora Argentina', async () => {
+      api.events.insert.mockResolvedValue({ data: { id: 'ses-1' } });
+
+      const id = await service.pushTimedEvent(userId, {
+        title: '🦵 Kinesiología',
+        location: 'Consultorio',
+        start: new Date('2026-12-15T21:00:00.000Z'),
+        end: new Date('2026-12-15T22:00:00.000Z'),
+      });
+
+      expect(id).toBe('ses-1');
+      expect(api.events.insert).toHaveBeenCalledWith({
+        calendarId: 'primary',
+        requestBody: expect.objectContaining({
+          summary: '🦵 Kinesiología',
+          location: 'Consultorio',
+          start: {
+            dateTime: '2026-12-15T21:00:00.000Z',
+            timeZone: 'America/Argentina/Buenos_Aires',
+          },
+        }),
+      });
+    });
+
+    it('si ya existe lo actualiza', async () => {
+      api.events.patch.mockResolvedValue({ data: { id: 'ses-1' } });
+      await service.pushTimedEvent(userId, {
+        googleEventId: 'ses-1',
+        title: '✅ Kinesiología',
+        start: new Date('2026-12-15T21:00:00.000Z'),
+        end: new Date('2026-12-15T22:00:00.000Z'),
+      });
+      expect(api.events.patch).toHaveBeenCalledWith(
+        expect.objectContaining({ eventId: 'ses-1' }),
+      );
+      expect(api.events.insert).not.toHaveBeenCalled();
+    });
+  });
+
   describe('removeEvent', () => {
     it('borra en Google y tolera que ya no exista', async () => {
       api.events.delete.mockRejectedValue({ code: 410 });
@@ -363,7 +403,7 @@ describe('GoogleCalendarService (sync y escritura)', () => {
         where: { userId, source: 'google' },
       });
       expect(prisma.calendarEvent.updateMany).toHaveBeenCalledWith({
-        where: { userId, source: 'goal' },
+        where: { userId, source: { in: ['goal', 'session'] } },
         data: { googleEventId: null },
       });
     });

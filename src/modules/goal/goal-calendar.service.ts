@@ -109,7 +109,11 @@ export class GoalCalendarService {
   async removeForGoals(userId: string, goalIds: string[]): Promise<void> {
     try {
       const events = await this.prisma.calendarEvent.findMany({
-        where: { userId, source: 'goal', goalId: { in: goalIds } },
+        where: {
+          userId,
+          source: { in: ['goal', 'session'] },
+          goalId: { in: goalIds },
+        },
       });
       for (const e of events) await this.removeEvent(userId, e);
     } catch (err) {

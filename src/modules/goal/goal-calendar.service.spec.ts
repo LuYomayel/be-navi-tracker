@@ -133,7 +133,11 @@ describe('GoalCalendarService', () => {
     await service.removeForGoals('u1', ['g1', 'g2']);
 
     expect(prisma.calendarEvent.findMany).toHaveBeenCalledWith({
-      where: { userId: 'u1', source: 'goal', goalId: { in: ['g1', 'g2'] } },
+      where: {
+        userId: 'u1',
+        source: { in: ['goal', 'session'] },
+        goalId: { in: ['g1', 'g2'] },
+      },
     });
     expect(google.removeEvent).toHaveBeenCalledTimes(1);
     expect(prisma.calendarEvent.delete).toHaveBeenCalledTimes(2);

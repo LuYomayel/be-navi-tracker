@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import { GoalService, LinkType } from './goal.service';
 import { GoalCalendarService } from './goal-calendar.service';
+import { GoalSessionService } from './goal-session.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 
 @Controller('goals')
@@ -22,6 +23,7 @@ export class GoalController {
   constructor(
     private readonly goalService: GoalService,
     private readonly goalCalendar: GoalCalendarService,
+    private readonly sessions: GoalSessionService,
   ) {}
 
   private uid(req: any): string {
@@ -103,6 +105,27 @@ export class GoalController {
     };
   }
 
+  /** Marcar fui / no fui, o mover la sesion. */
+  @Put('sessions/:sessionId')
+  async updateSession(
+    @Req() req: any,
+    @Param('sessionId') sessionId: string,
+    @Body() body: any,
+  ) {
+    return {
+      success: true,
+      data: await this.sessions.update(sessionId, body ?? {}, this.uid(req)),
+    };
+  }
+
+  @Delete('sessions/:sessionId')
+  async removeSession(@Req() req: any, @Param('sessionId') sessionId: string) {
+    return {
+      success: true,
+      data: await this.sessions.remove(sessionId, this.uid(req)),
+    };
+  }
+
   @Post()
   async create(@Req() req: any, @Body() body: any) {
     return {
@@ -115,7 +138,22 @@ export class GoalController {
   async detail(@Req() req: any, @Param('id') id: string) {
     return {
       success: true,
-      data: await this.goalService.getDetail(id, this.uid(req)),
+      data: {
+        ...(await this.goalService.getDetail(id, this.uid(req))),
+        ...(await this.sessions.list(id, this.uid(req))),
+      },
+    };
+  }
+
+  @Post(':id/sessions')
+  async createSessions(
+    @Req() req: any,
+    @Param('id') id: string,
+    @Body() body: any,
+  ) {
+    return {
+      success: true,
+      data: await this.sessions.create(id, body ?? {}, this.uid(req)),
     };
   }
 
