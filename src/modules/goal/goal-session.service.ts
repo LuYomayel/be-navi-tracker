@@ -16,6 +16,7 @@ import {
   isTime,
   sessionEventTitle,
   sessionTimes,
+  valueFromSessions,
 } from './goal-session';
 
 /**
@@ -129,11 +130,12 @@ export class GoalSessionService {
 
     const updated = await this.prisma.goalSession.update({ where: { id }, data });
     await this.syncEvent(updated, session.goal?.emoji);
+    if (data.status !== undefined) await this.recount(session.goalId, userId);
     return updated;
   }
 
   async remove(id: string, userId: string) {
-    await this.ownedSession(id, userId);
+    const session = await this.ownedSession(id, userId);
     try {
       const event = await this.prisma.calendarEvent.findFirst({
         where: { sessionId: id, userId },
@@ -156,7 +158,35 @@ export class GoalSessionService {
       );
     }
     await this.prisma.goalSession.delete({ where: { id } });
+    await this.recount(session.goalId, userId);
     return { deleted: true };
+  }
+
+  /**
+   * Si el objetivo cuenta sesiones (numerico con `sessionsCount`), deja su
+   * valor actual = punto de partida + sesiones marcadas "fui", y lo da por
+   * logrado al llegar a la meta. En cualquier otro objetivo no hace nada.
+   */
+  async recount(goalId: string, userId: string) {
+    const goal = await this.prisma.goal.findFirst({ where: { id: goalId, userId } });
+    if (!goal || goal.metricType !== 'number' || !goal.sessionsCount) return null;
+
+    const sessions = await this.prisma.goalSession.findMany({
+      where: { goalId, userId },
+      select: { status: true },
+    });
+    const currentValue = valueFromSessions(goal.startValue, sessions);
+    const reached = goal.targetValue != null && currentValue >= goal.targetValue;
+    const justAchieved = reached && goal.status === 'active';
+    if (currentValue === goal.currentValue && !justAchieved) return goal;
+
+    return this.prisma.goal.update({
+      where: { id: goalId },
+      data: {
+        currentValue,
+        ...(justAchieved ? { status: 'achieved', achievedAt: new Date() } : {}),
+      },
+    });
   }
 
   /** Deja el evento de la sesion (local y en Google) igual a la sesion. */

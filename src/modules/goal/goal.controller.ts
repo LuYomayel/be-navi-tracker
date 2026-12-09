@@ -180,6 +180,10 @@ export class GoalController {
   @Put(':id')
   async update(@Req() req: any, @Param('id') id: string, @Body() body: any) {
     await this.goalService.update(id, body, this.uid(req));
+    // Prender "contar sesiones" o cambiar el punto de partida recalcula el valor.
+    if (body?.sessionsCount !== undefined || body?.startValue !== undefined) {
+      await this.sessions.recount(id, this.uid(req));
+    }
     return { success: true };
   }
 

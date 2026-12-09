@@ -5,6 +5,7 @@ import {
   isTime,
   sessionEventTitle,
   sessionTimes,
+  valueFromSessions,
   weekdayOf,
 } from './goal-session';
 
@@ -74,5 +75,12 @@ describe('goal-session (logica pura)', () => {
 
   it('attendance sin nada marcado no inventa porcentaje', () => {
     expect(attendance([{ date: '2026-12-20', status: 'planned' }], '2026-12-08').percent).toBeNull();
+  });
+
+  it('valueFromSessions suma las "fui" al punto de partida', () => {
+    expect(
+      valueFromSessions(6, [{ status: 'done' }, { status: 'missed' }, { status: 'planned' }, { status: 'done' }]),
+    ).toBe(8);
+    expect(valueFromSessions(null, [{ status: 'done' }])).toBe(1);
   });
 });

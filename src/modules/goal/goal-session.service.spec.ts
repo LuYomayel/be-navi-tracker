@@ -14,6 +14,7 @@ describe('GoalSessionService', () => {
         findFirst: jest
           .fn()
           .mockResolvedValue({ id: 'g1', userId: 'u1', name: 'Rodilla', emoji: '🦵' }),
+        update: jest.fn().mockImplementation(({ data }) => Promise.resolve(data)),
       },
       goalSession: {
         findMany: jest.fn().mockResolvedValue([]),
@@ -191,6 +192,70 @@ describe('GoalSessionService', () => {
       expect(google.removeEvent).toHaveBeenCalledWith('u1', 'gg1');
       expect(prisma.calendarEvent.delete).toHaveBeenCalledWith({ where: { id: 'ev1' } });
       expect(prisma.goalSession.delete).toHaveBeenCalledWith({ where: { id: 's1' } });
+    });
+  });
+
+  describe('recount (objetivo que cuenta sesiones)', () => {
+    const counting = {
+      id: 'g1',
+      userId: 'u1',
+      metricType: 'number',
+      sessionsCount: true,
+      startValue: 6,
+      targetValue: 10,
+      currentValue: 6,
+      status: 'active',
+    };
+
+    it('valor = punto de partida + sesiones "fui"', async () => {
+      prisma.goal.findFirst.mockResolvedValue(counting);
+      prisma.goalSession.findMany.mockResolvedValue([
+        { status: 'done' },
+        { status: 'done' },
+        { status: 'missed' },
+        { status: 'planned' },
+      ]);
+
+      await service.recount('g1', 'u1');
+
+      expect(prisma.goal.update).toHaveBeenCalledWith({
+        where: { id: 'g1' },
+        data: { currentValue: 8 },
+      });
+    });
+
+    it('al llegar a la meta lo da por logrado', async () => {
+      prisma.goal.findFirst.mockResolvedValue(counting);
+      prisma.goalSession.findMany.mockResolvedValue(Array(4).fill({ status: 'done' }));
+
+      await service.recount('g1', 'u1');
+
+      expect(prisma.goal.update).toHaveBeenCalledWith({
+        where: { id: 'g1' },
+        data: expect.objectContaining({ currentValue: 10, status: 'achieved' }),
+      });
+    });
+
+    it('si el objetivo no cuenta sesiones no toca nada', async () => {
+      prisma.goal.findFirst.mockResolvedValue({ ...counting, sessionsCount: false });
+      await service.recount('g1', 'u1');
+      expect(prisma.goal.update).not.toHaveBeenCalled();
+    });
+
+    it('marcar "fui" dispara el recuento', async () => {
+      prisma.goalSession.findFirst.mockResolvedValue({
+        id: 's1', goalId: 'g1', userId: 'u1', title: 'Kine', date: '2026-12-15',
+        time: '18:00', durationMin: 60, status: 'planned', goal: { emoji: '🦵' },
+      });
+      prisma.goal.findFirst.mockResolvedValue(counting);
+      prisma.goalSession.findMany.mockResolvedValue([{ status: 'done' }]);
+
+      await service.update('s1', { status: 'done' }, 'u1');
+
+      expect(prisma.goal.update).toHaveBeenCalledWith({
+        where: { id: 'g1' },
+        data: { currentValue: 7 },
+      });
     });
   });
 

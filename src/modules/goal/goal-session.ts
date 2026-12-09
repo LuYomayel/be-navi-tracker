@@ -88,3 +88,14 @@ export function attendance(
     percent: marked > 0 ? Math.round((done / marked) * 100) : null,
   };
 }
+
+/**
+ * Valor de un objetivo numerico que cuenta sesiones: lo que ya traia
+ * (startValue) + las marcadas "fui".
+ */
+export function valueFromSessions(
+  startValue: number | null | undefined,
+  sessions: { status: string }[],
+): number {
+  return (startValue ?? 0) + sessions.filter((s) => s.status === 'done').length;
+}

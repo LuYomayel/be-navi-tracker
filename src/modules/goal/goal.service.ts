@@ -452,6 +452,8 @@ export class GoalService {
       out[f] = v;
     }
     if (data.calendarSync !== undefined) out.calendarSync = !!data.calendarSync;
+    if ((data as any).sessionsCount !== undefined)
+      out.sessionsCount = !!(data as any).sessionsCount;
     if (data.order !== undefined) out.order = Math.trunc(Number(data.order) || 0);
     if ((data as any).externalKey !== undefined) {
       const key = String((data as any).externalKey ?? '').trim().toLowerCase();

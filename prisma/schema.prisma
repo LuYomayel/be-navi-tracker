@@ -458,6 +458,8 @@ model Goal {
   currentValue Float?
 
   calendarSync Boolean   @default(true) // la fecha limite aparece en el calendario
+  // Objetivo numerico: el valor actual es startValue + sesiones marcadas "fui".
+  sessionsCount Boolean  @default(false)
   // Clave para que una app de afuera reporte el avance (ej "node-bases").
   externalKey   String?
   order        Int       @default(0)
