@@ -13,6 +13,7 @@ import {
 import { timingSafeEqual } from 'crypto';
 import { PrismaService } from '../../config/prisma.service';
 import { QuickActionsService } from './quick-actions.service';
+import { GoalService } from '../goal/goal.service';
 import { QuickFriendlyErrorsInterceptor } from './quick-friendly-errors.interceptor';
 
 /**
@@ -45,6 +46,7 @@ export class QuickActionsController {
   constructor(
     private readonly quick: QuickActionsService,
     private readonly prisma: PrismaService,
+    private readonly goals: GoalService,
   ) {}
 
   private async userId(): Promise<string> {
@@ -158,5 +160,32 @@ export class QuickActionsController {
       String(body?.texto || ''),
       body?.mood !== undefined ? Number(body.mood) : undefined,
     );
+  }
+
+  /**
+   * Avance de un objetivo reportado por una app de afuera (los labs de
+   * node-bases mandan cuantos tests pasan). El objetivo se busca por su clave.
+   */
+  @Post('objetivo')
+  async objetivo(
+    @Body() body: { clave: string; valor: number; total?: number; nota?: string },
+  ) {
+    const res = await this.goals.syncExternal(
+      await this.userId(),
+      String(body?.clave || ''),
+      {
+        value: Number(body?.valor),
+        total: body?.total !== undefined ? Number(body.total) : undefined,
+        note: body?.nota,
+      },
+    );
+    return {
+      ok: true,
+      changed: res.changed,
+      objetivo: res.goal.name,
+      valor: res.goal.currentValue,
+      meta: res.goal.targetValue,
+      estado: res.goal.status,
+    };
   }
 }

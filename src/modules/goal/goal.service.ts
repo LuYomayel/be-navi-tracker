@@ -453,6 +453,12 @@ export class GoalService {
     }
     if (data.calendarSync !== undefined) out.calendarSync = !!data.calendarSync;
     if (data.order !== undefined) out.order = Math.trunc(Number(data.order) || 0);
+    if ((data as any).externalKey !== undefined) {
+      const key = String((data as any).externalKey ?? '').trim().toLowerCase();
+      if (key && !/^[a-z0-9][a-z0-9-]{1,39}$/.test(key))
+        throw new BadRequestException('Clave externa invalida');
+      out.externalKey = key || null;
+    }
     return out;
   }
 
@@ -655,6 +661,65 @@ export class GoalService {
     });
     const goalUpdated = await this.refreshCurrentValue(goal);
     return { goal: goalUpdated, checkin };
+  }
+
+  /**
+   * Avance reportado por una app de afuera (los labs de node-bases). Busca el
+   * objetivo por `externalKey`, ajusta la meta si cambio el total y deja UN
+   * registro por dia (el de hoy se pisa). Sin cambios no escribe nada.
+   */
+  async syncExternal(
+    userId: string,
+    key: string,
+    input: { value: number; total?: number | null; note?: string | null },
+  ) {
+    const k = String(key ?? '').trim().toLowerCase();
+    const goal = k
+      ? await this.prisma.goal.findFirst({ where: { userId, externalKey: k } })
+      : null;
+    if (!goal)
+      throw new NotFoundException(`No hay un objetivo con la clave "${k}"`);
+    if (goal.metricType !== 'number')
+      throw new BadRequestException('Ese objetivo no se mide con un numero');
+
+    const value = Number(input.value);
+    if (!Number.isFinite(value))
+      throw new BadRequestException('El valor tiene que ser un numero');
+    const total = Number(input.total);
+    const newTarget =
+      Number.isFinite(total) && total > 0 && total !== goal.targetValue
+        ? total
+        : null;
+
+    if (value === goal.currentValue && newTarget === null) {
+      return { changed: false, goal };
+    }
+
+    let current = goal;
+    if (newTarget !== null) {
+      current = await this.prisma.goal.update({
+        where: { id: goal.id },
+        data: { targetValue: newTarget },
+      });
+    }
+
+    const date = getLocalDateString();
+    const note = input.note?.trim() || null;
+    const today = await this.prisma.goalCheckin.findFirst({
+      where: { goalId: goal.id, date },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (today) {
+      await this.prisma.goalCheckin.update({
+        where: { id: today.id },
+        data: { value, note },
+      });
+    } else {
+      await this.prisma.goalCheckin.create({
+        data: { goalId: goal.id, userId, value, note, date },
+      });
+    }
+    return { changed: true, goal: await this.refreshCurrentValue(current) };
   }
 
   async removeCheckin(checkinId: string, userId: string) {

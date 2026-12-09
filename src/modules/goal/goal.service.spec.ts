@@ -531,6 +531,90 @@ describe('GoalService', () => {
     });
   });
 
+  describe('syncExternal', () => {
+    const labs = g({
+      id: 'labs',
+      metricType: 'number',
+      externalKey: 'node-bases',
+      startValue: 0,
+      targetValue: 91,
+      currentValue: 10,
+    });
+
+    beforeEach(() => {
+      prisma.goalCheckin.update = jest.fn().mockResolvedValue({});
+    });
+
+    it('busca el objetivo por clave y registra el avance de hoy', async () => {
+      prisma.goal.findFirst.mockResolvedValue(labs);
+      prisma.goalCheckin.findFirst
+        .mockResolvedValueOnce(null) // no hay registro de hoy
+        .mockResolvedValueOnce({ value: 25 }); // el ultimo, para el valor actual
+      prisma.goal.update.mockResolvedValue({ ...labs, currentValue: 25 });
+
+      const res = await service.syncExternal(userId, 'Node-Bases', {
+        value: 25,
+        total: 91,
+        note: 'm1 11/11',
+      });
+
+      expect(prisma.goal.findFirst).toHaveBeenCalledWith({
+        where: { userId, externalKey: 'node-bases' },
+      });
+      expect(prisma.goalCheckin.create).toHaveBeenCalledWith({
+        data: { goalId: 'labs', userId, value: 25, note: 'm1 11/11', date: today },
+      });
+      expect(res.changed).toBe(true);
+      expect(res.goal.currentValue).toBe(25);
+    });
+
+    it('el mismo dia pisa el registro en vez de sumar otro', async () => {
+      prisma.goal.findFirst.mockResolvedValue(labs);
+      prisma.goalCheckin.findFirst
+        .mockResolvedValueOnce({ id: 'c-hoy', value: 12 })
+        .mockResolvedValueOnce({ value: 30 });
+      prisma.goal.update.mockResolvedValue({ ...labs, currentValue: 30 });
+
+      await service.syncExternal(userId, 'node-bases', { value: 30 });
+
+      expect(prisma.goalCheckin.update).toHaveBeenCalledWith({
+        where: { id: 'c-hoy' },
+        data: { value: 30, note: null },
+      });
+      expect(prisma.goalCheckin.create).not.toHaveBeenCalled();
+    });
+
+    it('sin cambios no escribe nada', async () => {
+      prisma.goal.findFirst.mockResolvedValue(labs);
+
+      const res = await service.syncExternal(userId, 'node-bases', { value: 10, total: 91 });
+
+      expect(res.changed).toBe(false);
+      expect(prisma.goalCheckin.create).not.toHaveBeenCalled();
+      expect(prisma.goal.update).not.toHaveBeenCalled();
+    });
+
+    it('si cambio el total de tests, ajusta la meta', async () => {
+      prisma.goal.findFirst.mockResolvedValue(labs);
+      prisma.goalCheckin.findFirst.mockResolvedValue(null);
+      prisma.goal.update.mockResolvedValue({ ...labs, targetValue: 100 });
+
+      await service.syncExternal(userId, 'node-bases', { value: 10, total: 100 });
+
+      expect(prisma.goal.update).toHaveBeenCalledWith({
+        where: { id: 'labs' },
+        data: { targetValue: 100 },
+      });
+    });
+
+    it('clave desconocida = 404', async () => {
+      prisma.goal.findFirst.mockResolvedValue(null);
+      await expect(
+        service.syncExternal(userId, 'nada', { value: 1 }),
+      ).rejects.toThrow(NotFoundException);
+    });
+  });
+
   describe('logCheckin', () => {
     const numeric = g({
       id: 'dom',

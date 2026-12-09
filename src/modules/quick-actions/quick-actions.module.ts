@@ -9,6 +9,7 @@ import { NutritionModule } from '../nutrition/nutrition.module';
 import { PhysicalActivitiesModule } from '../physical-activities/physical-activities.module';
 import { SleepModule } from '../sleep/sleep.module';
 import { DayScoreModule } from '../day-score/day-score.module';
+import { GoalModule } from '../goal/goal.module';
 import { QuickActionsController } from './quick-actions.controller';
 import { QuickActionsConfigController } from './quick-actions-config.controller';
 import { QuickActionsService } from './quick-actions.service';
@@ -24,6 +25,7 @@ import { QuickActionsService } from './quick-actions.service';
     PhysicalActivitiesModule,
     SleepModule,
     DayScoreModule,
+    GoalModule,
   ],
   controllers: [QuickActionsController, QuickActionsConfigController],
   providers: [QuickActionsService, PrismaService],
