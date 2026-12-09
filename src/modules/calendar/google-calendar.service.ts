@@ -1,6 +1,7 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../config/prisma.service';
 import * as crypto from 'crypto';
+import { getLocalDateString } from '../../common/utils/date.utils';
 
 // googleapis is an optional dependency - Google Calendar features
 // will only work when GOOGLE_CLIENT_ID is configured
@@ -11,8 +12,65 @@ try {
   // googleapis not installed - Google Calendar features disabled
 }
 
+const SYNC_DAYS_BACK = 7;
+const SYNC_DAYS_AHEAD = 90;
+const RECONNECT_ERRORS =
+  /invalid_grant|unauthorized_client|invalid_client|insufficient|invalid credentials/i;
+
+function addDays(date: string, n: number): string {
+  const d = new Date(
+    Date.UTC(+date.slice(0, 4), +date.slice(5, 7) - 1, +date.slice(8, 10) + n),
+  );
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Inicio y fin de un evento de Google. Los de dia completo vienen como fecha
+ * sola y con el fin EXCLUSIVO (un evento del 10 trae end = 11): se anclan a
+ * hora Argentina. Antes se hacia `new Date('2026-12-10')` = medianoche UTC =
+ * las 21:00 del dia 9 en Argentina, y el evento no aparecia en ningun dia.
+ */
+export function parseGoogleEventTimes(event: any): {
+  startTime: Date;
+  endTime: Date;
+  allDay: boolean;
+} | null {
+  if (event?.start?.dateTime) {
+    return {
+      startTime: new Date(event.start.dateTime),
+      endTime: new Date(event.end?.dateTime ?? event.start.dateTime),
+      allDay: false,
+    };
+  }
+  const startDate = event?.start?.date;
+  if (!startDate) return null;
+  const endExclusive = event.end?.date ?? addDays(startDate, 1);
+  return {
+    startTime: new Date(`${startDate}T00:00:00-03:00`),
+    endTime: new Date(
+      new Date(`${endExclusive}T00:00:00-03:00`).getTime() - 1000,
+    ),
+    allDay: true,
+  };
+}
+
+/** Mensaje util de un error de la API de Google (el code solo no dice nada). */
+export function describeGoogleError(err: any): string {
+  const detail =
+    err?.response?.data?.error_description ||
+    err?.response?.data?.error?.message ||
+    err?.response?.data?.error ||
+    err?.message ||
+    String(err);
+  return String(typeof detail === 'string' ? detail : JSON.stringify(detail)).slice(
+    0,
+    500,
+  );
+}
+
 @Injectable()
 export class GoogleCalendarService {
+  private readonly logger = new Logger(GoogleCalendarService.name);
   private oauth2Client: any;
 
   constructor(private prisma: PrismaService) {
@@ -97,123 +155,206 @@ export class GoogleCalendarService {
       try {
         await this.sync(conn.userId);
         ok++;
-      } catch {
+      } catch (err) {
         failed++;
+        // Antes el error se tragaba: el log decia "1 con error" y nada mas.
+        this.logger.warn(
+          `Sync de ${conn.userId} fallo: ${(err as Error)?.message ?? err}`,
+        );
       }
     }
     return { total: connections.length, ok, failed };
   }
 
-  async sync(userId: string) {
-    this.ensureConfigured();
-    const connection =
-      await this.prisma.googleCalendarConnection.findUnique({
-        where: { userId },
-      });
-    if (!connection)
-      throw new NotFoundException('Google Calendar not connected');
-
-    this.oauth2Client.setCredentials({
+  /**
+   * Cliente de la API de Calendar para una conexion. Un OAuth2 nuevo por
+   * llamada: el cliente compartido guardaba las credenciales del ultimo
+   * usuario sincronizado.
+   */
+  protected calendarApi(connection: {
+    accessToken: string;
+    refreshToken: string;
+  }): any {
+    const auth = new google.auth.OAuth2(
+      process.env.GOOGLE_CLIENT_ID,
+      process.env.GOOGLE_CLIENT_SECRET,
+      process.env.GOOGLE_REDIRECT_URI,
+    );
+    auth.setCredentials({
       access_token: this.decrypt(connection.accessToken),
       refresh_token: this.decrypt(connection.refreshToken),
     });
+    return google.calendar({ version: 'v3', auth });
+  }
 
-    const calendar = google.calendar({
-      version: 'v3',
-      auth: this.oauth2Client,
+  /**
+   * Trae de Google la ventana [hoy - 7 dias, hoy + 90 dias] completa y deja la
+   * tabla local igual: crea/actualiza lo que vino y borra lo que ya no esta
+   * (eventos borrados o movidos fuera de la ventana). Siempre es sync completa
+   * de la ventana: el syncToken incremental nunca llego a funcionar (Google no
+   * lo emite con orderBy/timeMin), asi que los borrados no se enteraban.
+   */
+  async sync(userId: string) {
+    this.ensureConfigured();
+    const connection = await this.prisma.googleCalendarConnection.findUnique({
+      where: { userId },
     });
+    if (!connection)
+      throw new NotFoundException('Google Calendar not connected');
 
-    const now = new Date();
-    const thirtyDaysLater = new Date(
-      now.getTime() + 30 * 24 * 60 * 60 * 1000,
-    );
-
-    const listParams: any = {
-      calendarId: connection.calendarId || 'primary',
-      timeMin: now.toISOString(),
-      timeMax: thirtyDaysLater.toISOString(),
-      singleEvents: true,
-      orderBy: 'startTime',
-    };
-    if (connection.syncToken) {
-      listParams.syncToken = connection.syncToken;
-      delete listParams.timeMin;
-      delete listParams.timeMax;
-    }
-
-    let response;
     try {
-      response = await calendar.events.list(listParams);
-    } catch (err: any) {
-      // If sync token is invalid, do a full sync
-      if (err?.code === 410) {
-        delete listParams.syncToken;
-        listParams.timeMin = now.toISOString();
-        listParams.timeMax = thirtyDaysLater.toISOString();
-        response = await calendar.events.list(listParams);
-      } else {
-        throw err;
-      }
-    }
+      const calendar = this.calendarApi(connection);
+      const today = getLocalDateString();
+      const timeMin = new Date(`${addDays(today, -SYNC_DAYS_BACK)}T00:00:00-03:00`);
+      const timeMax = new Date(`${addDays(today, SYNC_DAYS_AHEAD)}T23:59:59-03:00`);
 
-    const events = response.data.items || [];
-    let syncedCount = 0;
-
-    for (const event of events) {
-      if (event.status === 'cancelled') {
-        await this.prisma.calendarEvent.deleteMany({
-          where: { googleEventId: event.id, userId },
+      const events: any[] = [];
+      let pageToken: string | undefined;
+      do {
+        const response = await calendar.events.list({
+          calendarId: connection.calendarId || 'primary',
+          timeMin: timeMin.toISOString(),
+          timeMax: timeMax.toISOString(),
+          singleEvents: true,
+          orderBy: 'startTime',
+          maxResults: 250,
+          ...(pageToken ? { pageToken } : {}),
         });
-        continue;
+        events.push(...(response.data.items || []));
+        pageToken = response.data.nextPageToken || undefined;
+      } while (pageToken);
+
+      // Las fechas limite de objetivos las escribe NaviTracker en Google: aca
+      // no se pisan ni se borran (la fuente de verdad es el objetivo).
+      const goalEvents = await this.prisma.calendarEvent.findMany({
+        where: { userId, source: 'goal', googleEventId: { not: null } },
+        select: { googleEventId: true },
+      });
+      const ownIds = new Set(goalEvents.map((e) => e.googleEventId));
+
+      const seen: string[] = [];
+      let syncedCount = 0;
+      for (const event of events) {
+        if (!event.id || ownIds.has(event.id)) continue;
+        if (event.status === 'cancelled') continue; // lo borra la reconciliacion
+        const times = parseGoogleEventTimes(event);
+        if (!times) continue;
+        seen.push(event.id);
+
+        const data = {
+          title: event.summary || '(Sin titulo)',
+          description: event.description ?? null,
+          location: event.location ?? null,
+          startTime: times.startTime,
+          endTime: times.endTime,
+          allDay: times.allDay,
+          syncedAt: new Date(),
+        };
+        await this.prisma.calendarEvent.upsert({
+          where: { googleEventId: event.id },
+          create: { userId, googleEventId: event.id, source: 'google', ...data },
+          update: data,
+        });
+        syncedCount++;
       }
 
-      const startTime = event.start?.dateTime || event.start?.date;
-      const endTime = event.end?.dateTime || event.end?.date;
-      const allDay = !event.start?.dateTime;
-
-      await this.prisma.calendarEvent.upsert({
-        where: { googleEventId: event.id },
-        create: {
+      // Lo que esta en la ventana localmente y Google ya no devolvio = borrado.
+      const removed = await this.prisma.calendarEvent.deleteMany({
+        where: {
           userId,
-          googleEventId: event.id,
-          title: event.summary || '(Sin titulo)',
-          description: event.description,
-          location: event.location,
-          startTime: new Date(startTime),
-          endTime: new Date(endTime),
-          allDay,
           source: 'google',
-          syncedAt: new Date(),
-        },
-        update: {
-          title: event.summary || '(Sin titulo)',
-          description: event.description,
-          location: event.location,
-          startTime: new Date(startTime),
-          endTime: new Date(endTime),
-          allDay,
-          syncedAt: new Date(),
+          startTime: { gte: timeMin, lte: timeMax },
+          ...(seen.length ? { googleEventId: { notIn: seen } } : {}),
         },
       });
-      syncedCount++;
-    }
 
-    if (response.data.nextSyncToken) {
       await this.prisma.googleCalendarConnection.update({
         where: { userId },
-        data: {
-          syncToken: response.data.nextSyncToken,
-          lastSyncAt: new Date(),
-        },
+        data: { lastSyncAt: new Date(), lastSyncError: null },
       });
-    }
 
-    return { synced: syncedCount };
+      return { synced: syncedCount, removed: removed.count };
+    } catch (err: any) {
+      const message = describeGoogleError(err);
+      await this.prisma.googleCalendarConnection
+        .update({ where: { userId }, data: { lastSyncError: message } })
+        .catch(() => undefined);
+      throw err;
+    }
+  }
+
+  /**
+   * Crea o actualiza en Google un evento de dia completo (la fecha limite de un
+   * objetivo). Devuelve el id del evento en Google, o null si el usuario no
+   * tiene Google conectado (no es un error: el evento local alcanza).
+   */
+  async pushAllDayEvent(
+    userId: string,
+    input: {
+      googleEventId?: string | null;
+      title: string;
+      description?: string | null;
+      date: string; // YYYY-MM-DD
+    },
+  ): Promise<string | null> {
+    if (!this.oauth2Client) return null;
+    const connection = await this.prisma.googleCalendarConnection.findUnique({
+      where: { userId },
+    });
+    if (!connection) return null;
+
+    const calendar = this.calendarApi(connection);
+    const calendarId = connection.calendarId || 'primary';
+    const requestBody = {
+      summary: input.title,
+      description: input.description ?? undefined,
+      start: { date: input.date },
+      end: { date: addDays(input.date, 1) }, // en Google el fin es exclusivo
+      transparency: 'transparent', // no te marca ocupado
+    };
+
+    if (input.googleEventId) {
+      try {
+        const res = await calendar.events.patch({
+          calendarId,
+          eventId: input.googleEventId,
+          requestBody,
+        });
+        return res.data.id ?? input.googleEventId;
+      } catch (err: any) {
+        // Lo borraron a mano en Google: se crea de nuevo.
+        if (err?.code !== 404 && err?.code !== 410) throw err;
+      }
+    }
+    const res = await calendar.events.insert({ calendarId, requestBody });
+    return res.data.id ?? null;
+  }
+
+  /** Borra un evento en Google. Best-effort: si ya no esta, no es un error. */
+  async removeEvent(userId: string, googleEventId: string): Promise<void> {
+    if (!this.oauth2Client) return;
+    const connection = await this.prisma.googleCalendarConnection.findUnique({
+      where: { userId },
+    });
+    if (!connection) return;
+    try {
+      await this.calendarApi(connection).events.delete({
+        calendarId: connection.calendarId || 'primary',
+        eventId: googleEventId,
+      });
+    } catch (err: any) {
+      if (err?.code !== 404 && err?.code !== 410) throw err;
+    }
   }
 
   async disconnect(userId: string) {
     await this.prisma.calendarEvent.deleteMany({
       where: { userId, source: 'google' },
+    });
+    // Las fechas de objetivos siguen en NaviTracker, ya sin su par en Google.
+    await this.prisma.calendarEvent.updateMany({
+      where: { userId, source: 'goal' },
+      data: { googleEventId: null },
     });
     await this.prisma.googleCalendarConnection
       .delete({ where: { userId } })
@@ -224,15 +365,19 @@ export class GoogleCalendarService {
   }
 
   async getStatus(userId: string) {
-    const connection =
-      await this.prisma.googleCalendarConnection.findUnique({
-        where: { userId },
-      });
+    const connection = await this.prisma.googleCalendarConnection.findUnique({
+      where: { userId },
+    });
+    const lastSyncError = connection?.lastSyncError ?? null;
     return {
+      configured: !!this.oauth2Client,
       connected: !!connection,
       syncEnabled: connection?.syncEnabled ?? false,
       lastSyncAt: connection?.lastSyncAt,
       calendarId: connection?.calendarId,
+      lastSyncError,
+      // El permiso se vencio o se revoco: hay que volver a conectar.
+      needsReconnect: !!lastSyncError && RECONNECT_ERRORS.test(lastSyncError),
     };
   }
 

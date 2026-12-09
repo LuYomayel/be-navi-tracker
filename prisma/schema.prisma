@@ -72,6 +72,7 @@ model User {
   printOrders              PrintOrder[]
   printResellers           PrintReseller[]
   creditCards              CreditCard[]
+  brainDumpItems           BrainDumpItem[]
 
   @@map("users")
 }
@@ -107,9 +108,13 @@ model Activity {
   userId      String
   user        User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   completions DailyCompletion[]
+  // Objetivo al que aporta este habito (opcional). Borrar el objetivo no borra el habito.
+  goalId      String?
+  goal        Goal?             @relation(fields: [goalId], references: [id], onDelete: SetNull)
 
   @@index([userId])
   @@index([userId, archived])
+  @@index([goalId])
   @@map("activities")
 }
 
@@ -417,25 +422,93 @@ model SavedMeal {
   @@map("saved_meals")
 }
 
-// Objetivos / metas con seguimiento de fondo (ej: fondo Nueva Zelanda USD 8.000)
+// Objetivos de cualquier tipo. Un objetivo se subdivide en metas (hijos via
+// parentId), cada una con su plazo (horizon), fecha limite y forma de medirse.
+// El fondo Nueva Zelanda es un objetivo mas, con metricType "money".
 model Goal {
   id          String   @id @default(cuid())
   userId      String
   name        String // "Nueva Zelanda + Imprimime 3D"
   description String?  @db.Text
-  targetUsd   Float // Meta del fondo en USD (ej: 8000)
-  currentUsd  Float    @default(0) // Avance acumulado en USD
+  targetUsd   Float    @default(0) // Solo metricType "money": meta del fondo en USD
+  currentUsd  Float    @default(0) // Solo metricType "money": avance acumulado en USD
   startDate   String? // YYYY-MM-DD
-  targetDate  String? // YYYY-MM-DD (fecha objetivo)
+  targetDate  String? // YYYY-MM-DD (fecha limite)
   status      String   @default("active") // active | paused | achieved | archived
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  user          User               @relation(fields: [userId], references: [id], onDelete: Cascade)
-  contributions GoalContribution[]
+  // Arbol: objetivo -> metas por plazo. Borrar el objetivo borra sus metas.
+  parentId String?
+  parent   Goal?   @relation("GoalTree", fields: [parentId], references: [id], onDelete: Cascade)
+  children Goal[]  @relation("GoalTree")
+
+  area    String? // salud | carrera | estudio | finanzas | negocio | personal | relaciones | otro
+  horizon String  @default("long") // short | medium | long | life
+  emoji   String?
+  why     String? @db.Text // para que lo quiero
+
+  // Como se mide. money: targetUsd/currentUsd + aportes. number: start/target/current
+  // a mano (checkins). weight: current sale del ultimo WeightEntry. checklist: metas
+  // cumplidas + tareas hechas. habit: constancia de los habitos vinculados. boolean: hecho o no.
+  metricType   String  @default("money")
+  unit         String? // "kg", "materias", "entrevistas"
+  startValue   Float?
+  targetValue  Float?
+  currentValue Float?
+
+  calendarSync Boolean   @default(true) // la fecha limite aparece en el calendario
+  order        Int       @default(0)
+  achievedAt   DateTime?
+
+  user           User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  contributions  GoalContribution[]
+  checkins       GoalCheckin[]
+  activities     Activity[]
+  tasks          Task[]
+  projects       Project[]
+  calendarEvents CalendarEvent[]
+  dumpItems      BrainDumpItem[]
 
   @@index([userId])
+  @@index([parentId])
   @@map("goals")
+}
+
+// Registro de avance de un objetivo numerico (ej: "dominada lastrada 25 kg").
+model GoalCheckin {
+  id        String   @id @default(cuid())
+  goalId    String
+  userId    String
+  value     Float
+  note      String?  @db.Text
+  date      String // YYYY-MM-DD
+  createdAt DateTime @default(now())
+
+  goal Goal @relation(fields: [goalId], references: [id], onDelete: Cascade)
+
+  @@index([goalId])
+  @@index([userId])
+  @@map("goal_checkins")
+}
+
+// Descarga: todo lo que quiero, por escrito, para clasificar despues
+// (si -> objetivo | mas adelante | no).
+model BrainDumpItem {
+  id        String   @id @default(cuid())
+  userId    String
+  content   String   @db.Text
+  status    String   @default("inbox") // inbox | yes | later | no
+  goalId    String? // objetivo que nacio de este item
+  order     Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  goal Goal? @relation(fields: [goalId], references: [id], onDelete: SetNull)
+
+  @@index([userId, status])
+  @@map("brain_dump_items")
 }
 
 // Aportes al fondo de un objetivo (historial de contribuciones)
@@ -540,6 +613,9 @@ model Task {
   projectRef     Project?   @relation(fields: [projectId], references: [id], onDelete: SetNull)
   milestoneId    String?
   milestone      Milestone? @relation(fields: [milestoneId], references: [id], onDelete: SetNull)
+  // Objetivo al que aporta (opcional). Borrar el objetivo no borra la tarea.
+  goalId         String?
+  goal           Goal?      @relation(fields: [goalId], references: [id], onDelete: SetNull)
   tags           String?    @db.Text // JSON array de strings
   order          Int        @default(0)
   isRecurring    Boolean    @default(false)
@@ -554,6 +630,7 @@ model Task {
   @@index([userId, project])
   @@index([projectId])
   @@index([milestoneId])
+  @@index([goalId])
   @@map("tasks")
 }
 
@@ -574,11 +651,16 @@ model Project {
   tasks      Task[]
   milestones Milestone[]
 
+  // Objetivo al que aporta (opcional).
+  goalId String?
+  goal   Goal?   @relation(fields: [goalId], references: [id], onDelete: SetNull)
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@unique([userId, name])
   @@index([userId, status])
+  @@index([goalId])
   @@map("projects")
 }
 
@@ -619,14 +701,19 @@ model CalendarEvent {
   endTime       DateTime
   allDay        Boolean   @default(false)
   color         String?
-  source        String    @default("manual") // "manual" | "google"
+  source        String    @default("manual") // "manual" | "google" | "goal"
   syncedAt      DateTime?
+
+  // Fecha limite de un objetivo (source "goal"). Se borra con el objetivo.
+  goalId String?
+  goal   Goal?   @relation(fields: [goalId], references: [id], onDelete: Cascade)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([userId])
   @@index([userId, startTime])
+  @@index([goalId])
   @@map("calendar_events")
 }
 
@@ -644,6 +731,7 @@ model GoogleCalendarConnection {
   calendarId     String    @default("primary")
   syncEnabled    Boolean   @default(true)
   lastSyncAt     DateTime?
+  lastSyncError  String?   @db.Text // ultimo error de sync (null = la ultima anduvo)
   syncToken      String?   @db.Text
 
   createdAt DateTime @default(now())

@@ -17,8 +17,10 @@ export class CalendarService {
     const events = await this.prisma.calendarEvent.findMany({
       where: {
         userId,
-        startTime: { gte: startDate },
-        endTime: { lte: endDate },
+        // Solapamiento con el rango, no "contenido en": un evento de varios
+        // dias (o que cruza la medianoche) aparece en cada dia que toca.
+        startTime: { lte: endDate },
+        endTime: { gt: startDate },
       },
       orderBy: { startTime: 'asc' },
     });

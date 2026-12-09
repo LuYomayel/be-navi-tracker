@@ -13,6 +13,6 @@ import { PrismaService } from '../../config/prisma.service';
     CalendarCronService,
     PrismaService,
   ],
-  exports: [CalendarService],
+  exports: [CalendarService, GoogleCalendarService],
 })
 export class CalendarModule {}
