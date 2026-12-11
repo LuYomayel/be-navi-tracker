@@ -4,6 +4,7 @@ import {
   parseSettlementCsv,
   classifyRow,
   nextSyncRange,
+  describeMovement,
 } from './mercadopago.service';
 import { ExpenseCategorizerService } from '../expenses/expense-categorizer.service';
 import { PrismaService } from '../../config/prisma.service';
@@ -39,9 +40,11 @@ const toCsvLine = (r: Record<string, string>) =>
 
 describe('parseSettlementCsv', () => {
   it('should parse a semicolon-separated report into keyed rows', () => {
-    const csv = [HEADER, toCsvLine(row()), toCsvLine(row({ SOURCE_ID: '222' }))].join(
-      '\n',
-    );
+    const csv = [
+      HEADER,
+      toCsvLine(row()),
+      toCsvLine(row({ SOURCE_ID: '222' })),
+    ].join('\n');
 
     const rows = parseSettlementCsv(csv);
 
@@ -69,7 +72,10 @@ describe('classifyRow', () => {
 
   it('should classify a positive net amount as ingreso (no se autocrea)', () => {
     const m = classifyRow(
-      row({ TRANSACTION_AMOUNT: '25000.00', SETTLEMENT_NET_AMOUNT: '25000.00' }),
+      row({
+        TRANSACTION_AMOUNT: '25000.00',
+        SETTLEMENT_NET_AMOUNT: '25000.00',
+      }),
     );
     expect(m.kind).toBe('ingreso');
     expect(m.amount).toBe(25000);
@@ -117,14 +123,86 @@ describe('classifyRow', () => {
 
   it('should skip zero-amount rows and fall back to TRANSACTION_AMOUNT', () => {
     expect(
-      classifyRow(row({ SETTLEMENT_NET_AMOUNT: '0.00', TRANSACTION_AMOUNT: '0.00' }))
-        .kind,
+      classifyRow(
+        row({ SETTLEMENT_NET_AMOUNT: '0.00', TRANSACTION_AMOUNT: '0.00' }),
+      ).kind,
     ).toBe('skip');
     const m = classifyRow(
       row({ SETTLEMENT_NET_AMOUNT: '', TRANSACTION_AMOUNT: '-500.50' }),
     );
     expect(m.kind).toBe('gasto');
     expect(m.amount).toBe(500.5);
+  });
+});
+
+describe('describeMovement', () => {
+  const gasto = classifyRow(row({ SOURCE_ID: 'x' }));
+  const ingreso = classifyRow(
+    row({
+      SOURCE_ID: 'y',
+      TRANSACTION_AMOUNT: '32300.00',
+      SETTLEMENT_NET_AMOUNT: '32300.00',
+      PAYER_NAME: 'Ramon Robledo',
+    }),
+  );
+
+  it('should name the recipient of an outgoing transfer (MP no da el nombre real: usa el apodo)', () => {
+    expect(
+      describeMovement(gasto, {
+        operationType: 'money_transfer',
+        description: 'Varios',
+        counterpartyName: 'LEANDROYOMAYEL',
+        selfTransfer: false,
+      }),
+    ).toBe('Transferencia a LEANDROYOMAYEL (MP)');
+  });
+
+  it('should use the merchant description of a payment and add who charged it', () => {
+    expect(
+      describeMovement(gasto, {
+        operationType: 'regular_payment',
+        description: 'Dlo*pedidosya compra',
+        counterpartyName: 'DLOCALPEDIDOSYA',
+        selfTransfer: false,
+      }),
+    ).toBe('Dlo*pedidosya compra · DLOCALPEDIDOSYA (MP)');
+  });
+
+  it('should fall back to the nickname when the payment has no useful description', () => {
+    expect(
+      describeMovement(gasto, {
+        operationType: 'regular_payment',
+        description: null,
+        counterpartyName: 'AUSOLSA',
+        selfTransfer: false,
+      }),
+    ).toBe('Pago a AUSOLSA (MP)');
+  });
+
+  it('should name who sent an incoming transfer, preferring the real name from the report', () => {
+    expect(
+      describeMovement(ingreso, {
+        operationType: 'money_transfer',
+        description: 'Varios',
+        counterpartyName: 'RORA161195',
+        selfTransfer: false,
+      }),
+    ).toBe('Transferencia de Ramon Robledo (MP)');
+  });
+
+  it('should flag money that comes from your own bank account', () => {
+    expect(
+      describeMovement(ingreso, {
+        operationType: 'account_fund',
+        description: 'Bank Transfer',
+        counterpartyName: null,
+        selfTransfer: true,
+      }),
+    ).toBe('Transferencia desde tu cuenta (MP)');
+  });
+
+  it('should keep the original description when MP has no info (rendimientos, CBU)', () => {
+    expect(describeMovement(gasto, null)).toBe(gasto.description);
   });
 });
 
@@ -174,9 +252,7 @@ describe('MercadoPagoService.sync', () => {
     // ya importado (dedup por externalId)
     toCsvLine(row({ SOURCE_ID: 'mp-2' })),
     // retiro propio (skip)
-    toCsvLine(
-      row({ SOURCE_ID: 'mp-3', TRANSACTION_TYPE: 'WITHDRAWAL' }),
-    ),
+    toCsvLine(row({ SOURCE_ID: 'mp-3', TRANSACTION_TYPE: 'WITHDRAWAL' })),
     // ingreso (solo se reporta)
     toCsvLine(
       row({
@@ -196,16 +272,18 @@ describe('MercadoPagoService.sync', () => {
         {
           provide: ExpenseCategorizerService,
           useValue: {
-            categorize: jest.fn().mockImplementation((_u: string, desc: string) =>
-              desc.includes('Ausa')
-                ? Promise.resolve({
-                    categoryId: 'cat-tr',
-                    categoryName: 'Transporte',
-                    source: 'reglas',
-                    confidence: 0.95,
-                  })
-                : Promise.resolve(null),
-            ),
+            categorize: jest
+              .fn()
+              .mockImplementation((_u: string, desc: string) =>
+                desc.includes('Ausa')
+                  ? Promise.resolve({
+                      categoryId: 'cat-tr',
+                      categoryName: 'Transporte',
+                      source: 'reglas',
+                      confidence: 0.95,
+                    })
+                  : Promise.resolve(null),
+              ),
           },
         },
         {
@@ -214,9 +292,11 @@ describe('MercadoPagoService.sync', () => {
             user: { findFirst: jest.fn().mockResolvedValue({ id: userId }) },
             expense: {
               findFirst: jest.fn().mockResolvedValue(null),
-              create: jest.fn().mockImplementation(({ data }) =>
-                Promise.resolve({ id: 'new', ...data }),
-              ),
+              create: jest
+                .fn()
+                .mockImplementation(({ data }) =>
+                  Promise.resolve({ id: 'new', ...data }),
+                ),
             },
             expenseCategory: {
               findMany: jest
@@ -329,29 +409,41 @@ describe('MercadoPagoService.sync', () => {
 
   it('should create the report config when the account has none (404)', async () => {
     const calls: string[] = [];
-    (global.fetch as jest.Mock).mockImplementation(async (url: any, init?: any) => {
-      const u = String(url);
-      calls.push(`${init?.method || 'GET'} ${u}`);
-      if (u.endsWith('/config') && (!init || init.method !== 'POST'))
-        return { status: 404, ok: false, json: async () => ({}) } as any;
-      if (u.endsWith('/config') && init?.method === 'POST')
-        return { status: 201, ok: true, json: async () => ({}) } as any;
-      if (u.endsWith('/settlement_report') && init?.method === 'POST')
-        return { status: 202, ok: true, json: async () => ({ id: 42 }) } as any;
-      if (u.endsWith('/list'))
-        return {
-          status: 200,
-          ok: true,
-          json: async () => [{ id: 42, file_name: 'rep.csv' }],
-        } as any;
-      if (u.endsWith('/rep.csv'))
-        return { status: 200, ok: true, text: async () => csv } as any;
-      throw new Error('unexpected url ' + u);
+    (global.fetch as jest.Mock).mockImplementation(
+      async (url: any, init?: any) => {
+        const u = String(url);
+        calls.push(`${init?.method || 'GET'} ${u}`);
+        if (u.endsWith('/config') && (!init || init.method !== 'POST'))
+          return { status: 404, ok: false, json: async () => ({}) } as any;
+        if (u.endsWith('/config') && init?.method === 'POST')
+          return { status: 201, ok: true, json: async () => ({}) } as any;
+        if (u.endsWith('/settlement_report') && init?.method === 'POST')
+          return {
+            status: 202,
+            ok: true,
+            json: async () => ({ id: 42 }),
+          } as any;
+        if (u.endsWith('/list'))
+          return {
+            status: 200,
+            ok: true,
+            json: async () => [{ id: 42, file_name: 'rep.csv' }],
+          } as any;
+        if (u.endsWith('/rep.csv'))
+          return { status: 200, ok: true, text: async () => csv } as any;
+        throw new Error('unexpected url ' + u);
+      },
+    );
+
+    await service.sync({
+      from: '2026-08-04',
+      to: '2026-08-05',
+      pollIntervalMs: 1,
     });
 
-    await service.sync({ from: '2026-08-04', to: '2026-08-05', pollIntervalMs: 1 });
-
-    const configPost = calls.find((c) => c.startsWith('POST') && c.endsWith('/config'));
+    const configPost = calls.find(
+      (c) => c.startsWith('POST') && c.endsWith('/config'),
+    );
     expect(configPost).toBeDefined();
     // frequency es requerido por la API: sin él la config da 400
     const postCall = (global.fetch as jest.Mock).mock.calls.find(
@@ -364,31 +456,232 @@ describe('MercadoPagoService.sync', () => {
   it('should keep polling while MP generates the report instead of giving up early', async () => {
     // MP tarda ~6 min a las 07:20: las primeras consultas al /list no traen file_name
     let listCalls = 0;
-    (global.fetch as jest.Mock).mockImplementation(async (url: any, init?: any) => {
-      const u = String(url);
-      if (u.endsWith('/config'))
-        return { status: 200, ok: true, json: async () => ({}) } as any;
-      if (u.endsWith('/settlement_report') && init?.method === 'POST')
-        return { status: 202, ok: true, json: async () => ({ id: 42 }) } as any;
-      if (u.endsWith('/list')) {
-        listCalls++;
-        return {
-          status: 200,
-          ok: true,
-          json: async () =>
-            listCalls < 40 ? [{ id: 42 }] : [{ id: 42, file_name: 'rep.csv' }],
-        } as any;
-      }
-      if (u.endsWith('/rep.csv'))
-        return { status: 200, ok: true, text: async () => csv } as any;
-      throw new Error('unexpected url ' + u);
-    });
+    (global.fetch as jest.Mock).mockImplementation(
+      async (url: any, init?: any) => {
+        const u = String(url);
+        if (u.endsWith('/config'))
+          return { status: 200, ok: true, json: async () => ({}) } as any;
+        if (u.endsWith('/settlement_report') && init?.method === 'POST')
+          return {
+            status: 202,
+            ok: true,
+            json: async () => ({ id: 42 }),
+          } as any;
+        if (u.endsWith('/list')) {
+          listCalls++;
+          return {
+            status: 200,
+            ok: true,
+            json: async () =>
+              listCalls < 40
+                ? [{ id: 42 }]
+                : [{ id: 42, file_name: 'rep.csv' }],
+          } as any;
+        }
+        if (u.endsWith('/rep.csv'))
+          return { status: 200, ok: true, text: async () => csv } as any;
+        throw new Error('unexpected url ' + u);
+      },
+    );
     jest.spyOn(service as any, 'sleep').mockResolvedValue(undefined);
 
     const s = await service.sync({ from: '2026-08-04', to: '2026-08-05' });
 
     expect(listCalls).toBe(40);
     expect(s.imported).toBe(2); // mp-1 y mp-2 (ninguno importado antes)
+  });
+
+  describe('enriquecimiento con la API de pagos', () => {
+    const paymentsCsv = [
+      HEADER + ';PAYER_NAME',
+      toCsvLine(row({ SOURCE_ID: 'p-1', DESCRIPTION: '' })) + ';Gtriplel',
+      toCsvLine(
+        row({
+          SOURCE_ID: 'p-2',
+          DESCRIPTION: '',
+          SETTLEMENT_NET_AMOUNT: '-500.00',
+          TRANSACTION_AMOUNT: '-500.00',
+        }),
+      ) + ';',
+      toCsvLine(
+        row({
+          SOURCE_ID: 'p-3',
+          DESCRIPTION: '',
+          SETTLEMENT_NET_AMOUNT: '32300.00',
+          TRANSACTION_AMOUNT: '32300.00',
+        }),
+      ) + ';Ramon Robledo',
+    ].join('\n');
+
+    const payments: Record<string, any> = {
+      'p-1': {
+        id: 1,
+        operation_type: 'money_transfer',
+        payment_type_id: 'account_money',
+        description: 'Varios',
+        collector: { id: 206738385 },
+      },
+      'p-2': {
+        id: 2,
+        operation_type: 'money_transfer',
+        payment_type_id: 'account_money',
+        description: 'Varios',
+        collector: { id: 206738385 }, // mismo destinatario: /users se consulta 1 vez
+      },
+      'p-3': {
+        id: 3,
+        operation_type: 'money_transfer',
+        payment_type_id: 'account_money',
+        description: 'Varios',
+        collector_id: 217458955,
+        payer: { id: '176974941' },
+      },
+    };
+
+    let calls: string[];
+    const mockMp = (overrides: Record<string, any> = {}) => {
+      calls = [];
+      (global.fetch as jest.Mock).mockImplementation(
+        async (url: any, init?: any) => {
+          const u = String(url);
+          calls.push(u);
+          if (u.endsWith('/config'))
+            return { status: 200, ok: true, json: async () => ({}) } as any;
+          if (u.endsWith('/settlement_report') && init?.method === 'POST')
+            return {
+              status: 202,
+              ok: true,
+              json: async () => ({ id: 42 }),
+            } as any;
+          if (u.endsWith('/list'))
+            return {
+              status: 200,
+              ok: true,
+              json: async () => [{ id: 42, file_name: 'rep.csv' }],
+            } as any;
+          if (u.endsWith('/rep.csv'))
+            return {
+              status: 200,
+              ok: true,
+              text: async () => paymentsCsv,
+            } as any;
+          const pm = u.match(/\/v1\/payments\/(.+)$/);
+          if (pm) {
+            const p = { ...payments, ...overrides }[pm[1]];
+            return p
+              ? ({ status: 200, ok: true, json: async () => p } as any)
+              : ({ status: 404, ok: false, json: async () => ({}) } as any);
+          }
+          const um = u.match(/\/users\/(\d+)$/);
+          if (um)
+            return {
+              status: 200,
+              ok: true,
+              json: async () => ({
+                id: Number(um[1]),
+                nickname: `NICK${um[1]}`,
+              }),
+            } as any;
+          throw new Error('unexpected url ' + u);
+        },
+      );
+    };
+
+    it('should save who got the money in the expense description and categorize with it', async () => {
+      mockMp();
+      const s = await service.sync({
+        from: '2026-08-04',
+        to: '2026-08-05',
+        pollIntervalMs: 1,
+      });
+
+      expect(prisma.expense.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          externalId: 'mp:p-1',
+          description: 'Transferencia a NICK206738385 (MP)',
+        }),
+      });
+      expect((service as any).categorizer.categorize).toHaveBeenCalledWith(
+        userId,
+        'Transferencia a NICK206738385 (MP)',
+      );
+      expect(s.ingresosDetectados[0].description).toBe(
+        'Transferencia de Ramon Robledo (MP)',
+      );
+      // mismo destinatario en p-1 y p-2: un solo lookup de usuario
+      expect(calls.filter((c) => c.includes('/users/206738385'))).toHaveLength(
+        1,
+      );
+    });
+
+    it('should not hit the payments API for rows already imported', async () => {
+      mockMp();
+      (prisma.expense.findFirst as jest.Mock).mockImplementation(({ where }) =>
+        where.externalId === 'mp:p-1'
+          ? Promise.resolve({ id: 'existing' })
+          : Promise.resolve(null),
+      );
+
+      await service.sync({
+        from: '2026-08-04',
+        to: '2026-08-05',
+        pollIntervalMs: 1,
+      });
+
+      expect(calls.some((c) => c.endsWith('/v1/payments/p-1'))).toBe(false);
+    });
+
+    it('should send credit-card payments to the next card statement (dato de la API de pagos)', async () => {
+      mockMp({
+        'p-2': {
+          id: 2,
+          operation_type: 'regular_payment',
+          payment_type_id: 'credit_card',
+          description: 'Netflix',
+          collector: { id: 999 },
+        },
+      });
+
+      await service.sync({
+        from: '2026-08-04',
+        to: '2026-08-05',
+        pollIntervalMs: 1,
+      });
+
+      expect(prisma.expense.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          externalId: 'mp:p-2',
+          source: 'tarjeta-pendiente',
+          description: 'Netflix · NICK999 (MP)',
+        }),
+      });
+    });
+
+    it('should still import with the plain description when the payments API fails', async () => {
+      mockMp();
+      const impl = (global.fetch as jest.Mock).getMockImplementation()!;
+      (global.fetch as jest.Mock).mockImplementation(
+        async (url: any, init?: any) => {
+          if (String(url).includes('/v1/payments/'))
+            throw new Error('network down');
+          return impl(url, init);
+        },
+      );
+
+      const s = await service.sync({
+        from: '2026-08-04',
+        to: '2026-08-05',
+        pollIntervalMs: 1,
+      });
+
+      expect(s.imported).toBe(2);
+      expect(prisma.expense.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          externalId: 'mp:p-1',
+          source: 'mercadopago',
+        }),
+      });
+    });
   });
 
   describe('dailySyncCron', () => {
@@ -432,8 +725,8 @@ describe('MercadoPagoService.sync', () => {
 
   it('should fail gracefully when MP_ACCESS_TOKEN is missing', async () => {
     delete process.env.MP_ACCESS_TOKEN;
-    await expect(service.sync({ from: '2026-08-04', to: '2026-08-05' })).rejects.toThrow(
-      /MP_ACCESS_TOKEN/,
-    );
+    await expect(
+      service.sync({ from: '2026-08-04', to: '2026-08-05' }),
+    ).rejects.toThrow(/MP_ACCESS_TOKEN/);
   });
 });

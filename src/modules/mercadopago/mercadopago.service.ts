@@ -19,6 +19,7 @@ import {
  */
 
 const MP_API = 'https://api.mercadopago.com/v1/account/settlement_report';
+const MP_BASE = 'https://api.mercadopago.com';
 
 export type MpRow = Record<string, string>;
 
@@ -29,6 +30,21 @@ export interface MpMovement {
   amount: number; // siempre positivo
   description: string;
   sourceId: string;
+  /** Nombre real de quien pagó (columna PAYER_NAME). En los gastos es uno mismo. */
+  payerName?: string;
+}
+
+/**
+ * Lo que agrega la API de pagos (/v1/payments/:id) a una fila del reporte:
+ * el reporte no trae la contraparte, la API sí (solo su apodo de MP, no el
+ * nombre real; verificado 2026-12-11 con 173 filas reales).
+ */
+export interface MpPaymentInfo {
+  operationType: string | null; // money_transfer · regular_payment · recurring_payment · account_fund
+  paymentTypeId?: string | null; // account_money · credit_card · debit_card · bank_transfer
+  description: string | null;
+  counterpartyName: string | null; // apodo de MP del destinatario (gasto) o del pagador (ingreso)
+  selfTransfer: boolean; // plata que entra desde una cuenta propia
 }
 
 export interface MpSyncSummary {
@@ -80,7 +96,9 @@ const BANK_TRANSFER_TYPES = new Set(['PAYOUT', 'PAYOUTS']);
 
 /** Clasifica una fila del reporte en gasto / ingreso / skip (con motivo). */
 export function classifyRow(row: MpRow): MpMovement {
-  const net = parseAmount(row.SETTLEMENT_NET_AMOUNT) || parseAmount(row.TRANSACTION_AMOUNT);
+  const net =
+    parseAmount(row.SETTLEMENT_NET_AMOUNT) ||
+    parseAmount(row.TRANSACTION_AMOUNT);
   const date = row.TRANSACTION_DATE
     ? toLocalDateString(new Date(row.TRANSACTION_DATE))
     : getLocalDateString();
@@ -94,6 +112,7 @@ export function classifyRow(row: MpRow): MpMovement {
     amount: Math.abs(net),
     description: `${description} (MP)`,
     sourceId: row.SOURCE_ID || '',
+    payerName: row.PAYER_NAME || undefined,
   };
 
   if (SELF_TYPES.has(row.TRANSACTION_TYPE)) {
@@ -123,6 +142,41 @@ export function classifyRow(row: MpRow): MpMovement {
   if (net < 0) return { ...base, kind: 'gasto' };
   if (net > 0) return { ...base, kind: 'ingreso' };
   return { ...base, kind: 'skip', reason: 'monto cero' };
+}
+
+// Descripciones de MP que no dicen nada (transferencias, DEBIN)
+const USELESS_DESCRIPTIONS = new Set(['varios', 'bank transfer', 'pago debin']);
+
+/**
+ * Descripción legible con la contraparte: "Transferencia a X (MP)",
+ * "Dlo*pedidosya compra · X (MP)", "Transferencia de Ramon Robledo (MP)".
+ * Sin info de la API (rendimientos, PAYOUTS a CBU) queda la del reporte.
+ */
+export function describeMovement(
+  m: MpMovement,
+  info: MpPaymentInfo | null,
+): string {
+  if (!info) return m.description;
+  const raw = info.description?.trim() || '';
+  const desc = raw && !USELESS_DESCRIPTIONS.has(raw.toLowerCase()) ? raw : null;
+  const outgoing = m.kind !== 'ingreso';
+
+  if (!outgoing && info.selfTransfer)
+    return 'Transferencia desde tu cuenta (MP)';
+  const who = outgoing
+    ? info.counterpartyName
+    : m.payerName || info.counterpartyName;
+
+  if (info.operationType === 'money_transfer') {
+    if (!who) return m.description;
+    return outgoing
+      ? `Transferencia a ${who} (MP)`
+      : `Transferencia de ${who} (MP)`;
+  }
+  if (desc && who) return `${desc} · ${who} (MP)`;
+  if (desc) return `${desc} (MP)`;
+  if (who) return outgoing ? `Pago a ${who} (MP)` : `Cobro de ${who} (MP)`;
+  return m.description;
 }
 
 /** Suma días a una fecha YYYY-MM-DD (aritmética en UTC, sin corrimientos de TZ). */
@@ -219,6 +273,8 @@ export class MercadoPagoService {
       const csv = await this.fetchReportCsv(from, to, pollIntervalMs, maxPolls);
       const movements = parseSettlementCsv(csv).map(classifyRow);
 
+      const nicknames = new Map<string, Promise<string | null>>();
+
       for (const m of movements) {
         if (m.kind === 'skip') {
           summary.skipped++;
@@ -231,49 +287,18 @@ export class MercadoPagoService {
           });
           continue;
         }
-        if (m.kind === 'tarjeta') {
-          const externalId = `mp:${m.sourceId}`;
-          const already = await this.prisma.expense.findFirst({
-            where: { userId: user.id, externalId },
-          });
-          if (!already) {
-            if (!dryRun) {
-              const sug = await this.categorizer
-                .categorize(user.id, m.description)
-                .catch(() => null);
-              await this.prisma.expense.create({
-                data: {
-                  userId: user.id,
-                  date: m.date,
-                  amount: m.amount,
-                  description: m.description,
-                  categoryId: sug?.categoryId || null,
-                  source: 'tarjeta-pendiente',
-                  externalId,
-                },
-              });
-            }
-            summary.detalles.push({
-              accion: 'importado',
-              motivo: 'consumo de tarjeta → próximo resumen (no gasto del mes)',
-              date: m.date,
-              amount: m.amount,
-              description: m.description,
-            });
-          } else {
-            summary.skipped++;
-          }
-          continue;
-        }
+
         if (m.kind === 'ingreso') {
+          const info = await this.fetchPaymentInfo(m, nicknames);
           summary.ingresosDetectados.push({
             date: m.date,
             amount: m.amount,
-            description: m.description,
+            description: describeMovement(m, info),
           });
           continue;
         }
 
+        // gasto / tarjeta: dedup ANTES de consultar la API (no gastar llamadas)
         const externalId = `mp:${m.sourceId}`;
         const already = await this.prisma.expense.findFirst({
           where: { userId: user.id, externalId },
@@ -286,6 +311,42 @@ export class MercadoPagoService {
             date: m.date,
             amount: m.amount,
             description: m.description,
+          });
+          continue;
+        }
+
+        const info = await this.fetchPaymentInfo(m, nicknames);
+        const description = describeMovement(m, info);
+        // El tipo de pago real sale de la API: el reporte puede no traer
+        // PAYMENT_METHOD_TYPE (la config de la cuenta tiene 8 columnas)
+        const isCard =
+          m.kind === 'tarjeta' ||
+          info?.paymentTypeId === 'credit_card' ||
+          info?.paymentTypeId === 'prepaid_card';
+
+        if (isCard) {
+          if (!dryRun) {
+            const sug = await this.categorizer
+              .categorize(user.id, description)
+              .catch(() => null);
+            await this.prisma.expense.create({
+              data: {
+                userId: user.id,
+                date: m.date,
+                amount: m.amount,
+                description,
+                categoryId: sug?.categoryId || null,
+                source: 'tarjeta-pendiente',
+                externalId,
+              },
+            });
+          }
+          summary.detalles.push({
+            accion: 'importado',
+            motivo: 'consumo de tarjeta → próximo resumen (no gasto del mes)',
+            date: m.date,
+            amount: m.amount,
+            description,
           });
           continue;
         }
@@ -306,14 +367,14 @@ export class MercadoPagoService {
             motivo: `posible duplicado manual ("${manualDup.description}")`,
             date: m.date,
             amount: m.amount,
-            description: m.description,
+            description,
           });
           continue;
         }
 
         // Categorización completa: reglas → historial → IA con umbral
         const sug = await this.categorizer
-          .categorize(user.id, m.description)
+          .categorize(user.id, description)
           .catch(() => null);
 
         if (!dryRun) {
@@ -322,7 +383,7 @@ export class MercadoPagoService {
               userId: user.id,
               date: m.date,
               amount: m.amount,
-              description: m.description,
+              description,
               categoryId: sug?.categoryId || null,
               source: 'mercadopago',
               externalId,
@@ -334,7 +395,7 @@ export class MercadoPagoService {
           accion: 'importado',
           date: m.date,
           amount: m.amount,
-          description: m.description,
+          description,
         });
       }
 
@@ -346,6 +407,67 @@ export class MercadoPagoService {
       );
       throw error;
     }
+  }
+
+  /**
+   * Busca el pago en /v1/payments/:id para saber quién recibió (o mandó) la
+   * plata y con qué medio. Nunca rompe el sync: ante cualquier error → null.
+   * Los PAYOUTS a CBU y los rendimientos dan 404 (no son pagos).
+   */
+  async fetchPaymentInfo(
+    m: MpMovement,
+    nicknames: Map<string, Promise<string | null>>,
+  ): Promise<MpPaymentInfo | null> {
+    if (!m.sourceId) return null;
+    try {
+      const res = await fetch(`${MP_BASE}/v1/payments/${m.sourceId}`, {
+        headers: this.headers(),
+      });
+      if (!res.ok) return null;
+      const p = (await res.json()) as any;
+      const outgoing = m.kind !== 'ingreso';
+      const collectorId = p.collector?.id ?? p.collector_id ?? null;
+      const payerId = p.payer?.id ?? null;
+      const selfTransfer =
+        !outgoing &&
+        payerId != null &&
+        collectorId != null &&
+        String(payerId) === String(collectorId);
+      const counterpartyId = outgoing ? collectorId : payerId;
+      // En los ingresos el reporte ya trae el nombre real: no hace falta el apodo
+      const needsNickname =
+        counterpartyId != null && !selfTransfer && (outgoing || !m.payerName);
+      const counterpartyName = needsNickname
+        ? await this.lookupNickname(String(counterpartyId), nicknames)
+        : null;
+      return {
+        operationType: p.operation_type ?? null,
+        paymentTypeId: p.payment_type_id ?? null,
+        description: p.description ?? null,
+        counterpartyName,
+        selfTransfer,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Apodo público de un usuario de MP (/users/:id), cacheado por sync. */
+  private lookupNickname(
+    id: string,
+    cache: Map<string, Promise<string | null>>,
+  ): Promise<string | null> {
+    if (!cache.has(id)) {
+      cache.set(
+        id,
+        fetch(`${MP_BASE}/users/${id}`, { headers: this.headers() })
+          .then(async (r) =>
+            r.ok ? ((await r.json()) as any).nickname || null : null,
+          )
+          .catch(() => null),
+      );
+    }
+    return cache.get(id)!;
   }
 
   /**
