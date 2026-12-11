@@ -3,6 +3,7 @@ import {
   MercadoPagoService,
   parseSettlementCsv,
   classifyRow,
+  nextSyncRange,
 } from './mercadopago.service';
 import { ExpenseCategorizerService } from '../expenses/expense-categorizer.service';
 import { PrismaService } from '../../config/prisma.service';
@@ -124,6 +125,40 @@ describe('classifyRow', () => {
     );
     expect(m.kind).toBe('gasto');
     expect(m.amount).toBe(500.5);
+  });
+});
+
+describe('nextSyncRange', () => {
+  it('should sync only yesterday when the last success ended yesterday-night (normal day)', () => {
+    expect(nextSyncRange('2026-12-11', '2026-12-10')).toEqual({
+      from: '2026-12-10',
+      to: '2026-12-11',
+    });
+  });
+
+  it('should catch up every day since the last successful sync (caida del server / timeouts)', () => {
+    expect(nextSyncRange('2026-12-11', '2026-12-03')).toEqual({
+      from: '2026-12-03',
+      to: '2026-12-11',
+    });
+  });
+
+  it('should return null when today was already synced (reintento del dia que ya anduvo)', () => {
+    expect(nextSyncRange('2026-12-11', '2026-12-11')).toBeNull();
+  });
+
+  it('should default to yesterday when there was never a successful sync', () => {
+    expect(nextSyncRange('2026-12-01', null)).toEqual({
+      from: '2026-11-30',
+      to: '2026-12-01',
+    });
+  });
+
+  it('should cap the catch-up window (maxDays) across month boundaries', () => {
+    expect(nextSyncRange('2026-12-05', '2026-10-01', 14)).toEqual({
+      from: '2026-11-21',
+      to: '2026-12-05',
+    });
   });
 });
 
@@ -324,6 +359,75 @@ describe('MercadoPagoService.sync', () => {
         String(u).endsWith('/config') && init?.method === 'POST',
     );
     expect(JSON.parse(postCall[1].body).frequency).toBeDefined();
+  });
+
+  it('should keep polling while MP generates the report instead of giving up early', async () => {
+    // MP tarda ~6 min a las 07:20: las primeras consultas al /list no traen file_name
+    let listCalls = 0;
+    (global.fetch as jest.Mock).mockImplementation(async (url: any, init?: any) => {
+      const u = String(url);
+      if (u.endsWith('/config'))
+        return { status: 200, ok: true, json: async () => ({}) } as any;
+      if (u.endsWith('/settlement_report') && init?.method === 'POST')
+        return { status: 202, ok: true, json: async () => ({ id: 42 }) } as any;
+      if (u.endsWith('/list')) {
+        listCalls++;
+        return {
+          status: 200,
+          ok: true,
+          json: async () =>
+            listCalls < 40 ? [{ id: 42 }] : [{ id: 42, file_name: 'rep.csv' }],
+        } as any;
+      }
+      if (u.endsWith('/rep.csv'))
+        return { status: 200, ok: true, text: async () => csv } as any;
+      throw new Error('unexpected url ' + u);
+    });
+    jest.spyOn(service as any, 'sleep').mockResolvedValue(undefined);
+
+    const s = await service.sync({ from: '2026-08-04', to: '2026-08-05' });
+
+    expect(listCalls).toBe(40);
+    expect(s.imported).toBe(2); // mp-1 y mp-2 (ninguno importado antes)
+  });
+
+  describe('dailySyncCron', () => {
+    beforeEach(() => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-12-11T10:20:00Z')); // 07:20 ART
+    });
+    afterEach(() => jest.useRealTimers());
+
+    it('should catch up from the last successful real sync, ignoring dry-runs and errors', async () => {
+      (prisma.mpSyncLog as any).findFirst = jest
+        .fn()
+        .mockResolvedValue({ toDate: '2026-12-03' });
+      const syncSpy = jest
+        .spyOn(service, 'sync')
+        .mockResolvedValue({ imported: 0, skipped: 0 } as any);
+
+      await service.dailySyncCron();
+
+      expect((prisma.mpSyncLog as any).findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { userId, dryRun: false, error: null },
+          orderBy: { runAt: 'desc' },
+        }),
+      );
+      expect(syncSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ from: '2026-12-03', to: '2026-12-11' }),
+      );
+    });
+
+    it('should not run again once today already synced OK (los reintentos del dia no duplican)', async () => {
+      (prisma.mpSyncLog as any).findFirst = jest
+        .fn()
+        .mockResolvedValue({ toDate: '2026-12-11' });
+      const syncSpy = jest.spyOn(service, 'sync');
+
+      await service.dailySyncCron();
+
+      expect(syncSpy).not.toHaveBeenCalled();
+    });
   });
 
   it('should fail gracefully when MP_ACCESS_TOKEN is missing', async () => {

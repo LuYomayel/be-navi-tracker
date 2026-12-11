@@ -125,6 +125,31 @@ export function classifyRow(row: MpRow): MpMovement {
   return { ...base, kind: 'skip', reason: 'monto cero' };
 }
 
+/** Suma días a una fecha YYYY-MM-DD (aritmética en UTC, sin corrimientos de TZ). */
+function addDays(day: string, n: number): string {
+  const d = new Date(`${day}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Rango [from, to) que le falta importar al cron. Arranca donde terminó la
+ * última corrida real exitosa (así se recuperan los días perdidos por caídas
+ * del server o timeouts de MP), con tope de `maxDays` hacia atrás.
+ * null = hoy ya está sincronizado.
+ */
+export function nextSyncRange(
+  today: string,
+  lastSuccessTo: string | null,
+  maxDays = 14,
+): { from: string; to: string } | null {
+  const floor = addDays(today, -maxDays);
+  let from = lastSuccessTo ?? addDays(today, -1);
+  if (from < floor) from = floor;
+  if (from >= today) return null;
+  return { from, to: today };
+}
+
 @Injectable()
 export class MercadoPagoService {
   private readonly logger = new Logger(MercadoPagoService.name);
@@ -175,8 +200,10 @@ export class MercadoPagoService {
     const to = opts.to || getLocalDateString();
     const from = opts.from || to;
     const dryRun = !!opts.dryRun;
-    const pollIntervalMs = opts.pollIntervalMs ?? 10_000;
-    const maxPolls = opts.maxPolls ?? 30;
+    // MP tarda hasta ~6 min en generar el reporte (medido 2026-12-10/11 a las
+    // 07:20): con 5 min de espera el cron se rendía justo antes. Tope: 20 min.
+    const pollIntervalMs = opts.pollIntervalMs ?? 15_000;
+    const maxPolls = opts.maxPolls ?? 80;
 
     const summary: MpSyncSummary = {
       from,
@@ -471,18 +498,25 @@ export class MercadoPagoService {
     return { enabled: this.isEnabled(), lastRuns: logs };
   }
 
-  /** Cron diario 07:20 ART: importa los gastos de ayer. */
-  @Cron('20 7 * * *', { timeZone: 'America/Argentina/Buenos_Aires' })
+  /**
+   * Cron 07:20 ART con reintentos a las 10:20 y 16:20: importa todo lo que
+   * falta desde la última corrida real exitosa. Si ya anduvo hoy, no hace nada.
+   */
+  @Cron('20 7,10,16 * * *', { timeZone: 'America/Argentina/Buenos_Aires' })
   async dailySyncCron() {
     if (!this.isEnabled()) return;
     try {
-      const today = getLocalDateString();
-      const [y, m, d] = today.split('-').map(Number);
-      const yest = new Date(y, m - 1, d - 1);
-      const yesterday = `${yest.getFullYear()}-${String(yest.getMonth() + 1).padStart(2, '0')}-${String(yest.getDate()).padStart(2, '0')}`;
-      const s = await this.sync({ from: yesterday, to: today });
+      const user = await this.resolveUser();
+      const last = await this.prisma.mpSyncLog.findFirst({
+        where: { userId: user.id, dryRun: false, error: null },
+        orderBy: { runAt: 'desc' },
+        select: { toDate: true },
+      });
+      const range = nextSyncRange(getLocalDateString(), last?.toDate ?? null);
+      if (!range) return;
+      const s = await this.sync(range);
       this.logger.log(
-        `MP sync diario (${yesterday}): ${s.imported} gastos importados, ${s.skipped} salteados`,
+        `MP sync diario (${range.from} → ${range.to}): ${s.imported} gastos importados, ${s.skipped} salteados`,
       );
     } catch (error) {
       this.logger.error('Error en el sync diario de Mercado Pago:', error);
