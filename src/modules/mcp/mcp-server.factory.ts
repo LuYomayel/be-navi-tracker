@@ -12,6 +12,10 @@ import { TasksService } from '../tasks/tasks.service';
 import { ProjectsService } from '../tasks/projects.service';
 import { SavedMealsService } from '../saved-meals/saved-meals.service';
 import { GoalService } from '../goal/goal.service';
+import { GoalSessionService } from '../goal/goal-session.service';
+import { GoalCalendarService } from '../goal/goal-calendar.service';
+import { BrainDumpService } from '../goal/brain-dump.service';
+import { registerGoalTools, resolveFund } from './goal-tools';
 import { BriefingService } from '../briefing/briefing.service';
 import { AnalyzeFoodService } from '../analyze-food/analyze-food.service';
 import { TrelloService } from '../trello/trello.service';
@@ -119,6 +123,9 @@ export class McpServerFactory {
     private readonly bambu: BambuService,
     private readonly parts: PartsService,
     private readonly projects: ProjectsService,
+    private readonly goalSessions: GoalSessionService,
+    private readonly goalCalendar: GoalCalendarService,
+    private readonly brainDump: BrainDumpService,
   ) {}
 
   /**
@@ -158,6 +165,12 @@ export class McpServerFactory {
     this.registerExpenseTools(server, userId, add);
     this.registerSleepTools(server, userId, add);
     this.registerPrintingTools(server, userId, add);
+    registerGoalTools(add, userId, {
+      goals: this.goal,
+      sessions: this.goalSessions,
+      dump: this.brainDump,
+      calendar: this.goalCalendar,
+    });
     return server;
   }
 
@@ -763,7 +776,7 @@ export class McpServerFactory {
       {
         title: 'Crear el objetivo / fondo de ahorro',
         description:
-          'Crea un objetivo de ahorro para el usuario (ej: el fondo para Nueva Zelanda). Indica nombre, meta en USD y, opcionalmente, fecha objetivo y monto ya ahorrado.',
+          'Crea un fondo de ahorro en USD (ej: el de Nueva Zelanda). Para cualquier otro tipo de objetivo, o una meta adentro de otro, usá crear_objetivo. Indica nombre, meta en USD y, opcionalmente, fecha objetivo y monto ya ahorrado.',
         inputSchema: {
           nombre: z
             .string()
@@ -806,7 +819,7 @@ export class McpServerFactory {
       {
         title: 'Registrar un aporte al fondo',
         description:
-          'Suma un aporte al fondo del objetivo activo del usuario (ej: la ganancia de una venta de lamparas). Usa monto negativo para corregir o restar.',
+          'Suma un aporte a un fondo de ahorro del usuario (ej: la ganancia de una venta de lamparas). Sin "objetivo" va al fondo activo. Usa monto negativo para corregir o restar.',
         inputSchema: {
           monto_usd: z
             .number()
@@ -819,14 +832,28 @@ export class McpServerFactory {
             .string()
             .optional()
             .describe('Fecha YYYY-MM-DD. Por defecto hoy.'),
+          objetivo: z
+            .string()
+            .optional()
+            .describe('Nombre (o parte, o id) del fondo, si no es el activo'),
         },
       },
       async (a) => {
-        const res = await this.goal.logContribution(userId, {
-          amountUsd: a.monto_usd,
-          description: a.descripcion,
-          date: a.fecha,
-        });
+        let fundId: string | undefined;
+        if (a.objetivo) {
+          const f = await resolveFund(this.goal, userId, a.objetivo);
+          if ('error' in f) return text(f.error);
+          fundId = f.id;
+        }
+        const res = await this.goal.logContribution(
+          userId,
+          {
+            amountUsd: a.monto_usd,
+            description: a.descripcion,
+            date: a.fecha,
+          },
+          fundId,
+        );
         if (!res) {
           return text(
             'El usuario no tiene un objetivo activo. Crealo primero con create_objetivo_nz.',
@@ -1378,7 +1405,7 @@ export class McpServerFactory {
       {
         title: 'Ver el objetivo / fondo',
         description:
-          'Devuelve el estado del objetivo de ahorro del usuario (ej: fondo Nueva Zelanda): meta, acumulado, porcentaje, USD restantes y dias hasta la fecha objetivo.',
+          'Devuelve el estado del FONDO de ahorro del usuario (ej: Nueva Zelanda). Para todos los objetivos usá list_objetivos. Trae: meta, acumulado, porcentaje, USD restantes y dias hasta la fecha objetivo.',
       },
       async () => {
         const p = await this.goal.getProgress(userId);

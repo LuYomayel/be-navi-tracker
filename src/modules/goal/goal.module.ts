@@ -18,6 +18,12 @@ import { CalendarModule } from '../calendar/calendar.module';
     BrainDumpService,
     PrismaService,
   ],
-  exports: [GoalService],
+  // El MCP expone toda la seccion Objetivos, no solo el fondo.
+  exports: [
+    GoalService,
+    GoalCalendarService,
+    GoalSessionService,
+    BrainDumpService,
+  ],
 })
 export class GoalModule {}
