@@ -183,10 +183,24 @@ describe('tools MCP de vocabulario', () => {
       intervalDays: 0,
       nextReviewDate: null,
       remaining: 0,
+      habitMarked: false,
     });
     const out = await run('responder_repaso', { palabra: 'thorough', resultado: 'bien' });
     expect(out).toMatch(/dominada/i);
     expect(out).toMatch(/repaso del día/i);
+    expect(out).not.toMatch(/hábito/i);
+
+    vocab.answerReview.mockResolvedValue({
+      term: 'thorough',
+      result: 'good',
+      status: 'learning',
+      intervalDays: 3,
+      nextReviewDate: '2026-12-18',
+      remaining: 0,
+      habitMarked: true,
+    });
+    const con = await run('responder_repaso', { palabra: 'thorough', resultado: 'bien' });
+    expect(con).toMatch(/hábito de inglés marcado/i);
   });
 
   it('marcar_usada acepta varias palabras separadas por coma', async () => {

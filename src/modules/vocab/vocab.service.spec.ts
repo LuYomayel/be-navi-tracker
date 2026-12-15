@@ -234,6 +234,16 @@ describe('VocabService', () => {
       expect(r.nextReviewDate).toBe('2026-12-18');
     });
 
+    it('al terminar el repaso avisa si marco el habito, y si no hay habito no lo afirma', async () => {
+      prisma.vocabWord.count.mockResolvedValue(0);
+      const con = await service.answerReview(userId, 'thorough', 'bien');
+      expect(con.habitMarked).toBe(true);
+
+      prisma.activity.findMany.mockResolvedValue([]);
+      const sin = await service.answerReview(userId, 'thorough', 'bien');
+      expect(sin.habitMarked).toBe(false);
+    });
+
     it('rechaza un resultado que no entiende', async () => {
       await expect(
         service.answerReview(userId, 'thorough', 'quizas'),
@@ -376,6 +386,28 @@ describe('VocabService', () => {
         }),
       });
       expect(c.topic).toBeTruthy();
+    });
+
+    it('si el de la semana nacio sin palabras, las suma cuando ya hay guardadas', async () => {
+      prisma.speakingChallenge.findUnique.mockResolvedValue({
+        id: 'c1',
+        weekStart: '2026-12-14',
+        topic: 'x',
+        words: [],
+        minutes: null,
+        status: 'pending',
+      });
+      prisma.vocabWord.findMany.mockResolvedValue([{ ...word(), usages: [] }]);
+      prisma.speakingChallenge.update.mockImplementation(({ data }) => ({
+        id: 'c1',
+        ...data,
+      }));
+      const c = await service.weeklyChallenge(userId);
+      expect(prisma.speakingChallenge.update).toHaveBeenCalledWith({
+        where: { id: 'c1' },
+        data: { words: ['thorough'] },
+      });
+      expect(c.words).toEqual(['thorough']);
     });
 
     it('si ya existe el de la semana devuelve el mismo', async () => {

@@ -199,7 +199,9 @@ export function registerVocabTools(
           : `Vuelve el ${r.nextReviewDate} (en ${r.intervalDays} día${r.intervalDays === 1 ? '' : 's'}).`;
       const rest =
         r.remaining === 0
-          ? 'Terminaste el repaso del día: hábito de inglés marcado. ✅'
+          ? r.habitMarked
+            ? 'Terminaste el repaso del día: hábito de inglés marcado. ✅'
+            : 'Terminaste el repaso del día. ✅'
           : `Quedan ${r.remaining} por repasar.`;
       return text(`"${r.term}": ${when}\n${rest}`);
     },

@@ -345,7 +345,8 @@ export class VocabService {
       where: { userId, nextReviewDate: { lte: today } },
     });
     // El repaso del dia esta hecho cuando no queda ninguna pendiente.
-    if (remaining === 0) await this.markHabit(userId, today);
+    const habitMarked =
+      remaining === 0 ? await this.markHabit(userId, today) : false;
 
     return {
       term: word.term,
@@ -354,6 +355,7 @@ export class VocabService {
       intervalDays: next.intervalDays,
       nextReviewDate: next.nextReviewDate,
       remaining,
+      habitMarked,
     };
   }
 
@@ -427,17 +429,20 @@ export class VocabService {
    * Marca solo el habito de ingles del dia. Nunca rompe la carga: si no hay
    * habito o falla, se loguea y sigue.
    */
-  private async markHabit(userId: string, date: string) {
+  /** Devuelve si el habito quedo marcado (false = no hay habito o fallo). */
+  private async markHabit(userId: string, date: string): Promise<boolean> {
     try {
       const habitId = await this.resolveHabit(userId);
-      if (!habitId) return;
+      if (!habitId) return false;
       const done = await this.prisma.dailyCompletion.findUnique({
         where: { activityId_date: { activityId: habitId, date } },
       });
-      if (done?.completed) return;
+      if (done?.completed) return true;
       await this.completions.toggle(habitId, date, userId);
+      return true;
     } catch (err) {
       this.logger.warn(`No se marco el habito: ${(err as Error).message}`);
+      return false;
     }
   }
 
@@ -493,6 +498,23 @@ export class VocabService {
   // ── Desafio de hablar ───────────────────────────────────────────────────
 
   /** El desafio de esta semana (se crea la primera vez que se pide). */
+  /** Palabras guardadas que conviene meter en el desafio (las sin usar primero). */
+  private async challengeWords(userId: string): Promise<string[]> {
+    const words = await this.prisma.vocabWord.findMany({
+      where: { userId },
+      include: { usages: { select: { context: true } } },
+    });
+    return pickChallengeWords(
+      words.map((w) => ({
+        term: w.term,
+        status: w.status,
+        addedDate: w.addedDate,
+        realUses: (w.usages || []).filter((u) => isRealUsage(u.context))
+          .length,
+      })),
+    );
+  }
+
   async weeklyChallenge(userId: string, opts: { topic?: string | null } = {}) {
     const weekStart = weekStartOf(getLocalDateString());
     const existing = await this.prisma.speakingChallenge.findUnique({
@@ -506,30 +528,30 @@ export class VocabService {
           data: { topic },
         });
       }
+      // Nacio sin palabras (se abrio la pantalla antes de cargar ninguna):
+      // en cuanto hay guardadas, se suman.
+      const empty = !Array.isArray(existing.words) || !existing.words.length;
+      if (existing.status === 'pending' && empty) {
+        const picked = await this.challengeWords(userId);
+        if (picked.length) {
+          return this.prisma.speakingChallenge.update({
+            where: { id: existing.id },
+            data: { words: picked },
+          });
+        }
+      }
       return existing;
     }
 
     const done = await this.prisma.speakingChallenge.count({
       where: { userId, status: 'done' },
     });
-    const words = await this.prisma.vocabWord.findMany({
-      where: { userId },
-      include: { usages: { select: { context: true } } },
-    });
     return this.prisma.speakingChallenge.create({
       data: {
         userId,
         weekStart,
         topic: topic || pickChallengeTopic(weekStart),
-        words: pickChallengeWords(
-          words.map((w) => ({
-            term: w.term,
-            status: w.status,
-            addedDate: w.addedDate,
-            realUses: (w.usages || []).filter((u) => isRealUsage(u.context))
-              .length,
-          })),
-        ),
+        words: await this.challengeWords(userId),
         minutes: challengeMinutes(done),
         status: 'pending',
       },
