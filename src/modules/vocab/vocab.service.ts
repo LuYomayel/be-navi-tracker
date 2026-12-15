@@ -196,7 +196,11 @@ export class VocabService {
   }
 
   /** Audio a prueba de fallos: si ElevenLabs no responde, la palabra queda igual. */
-  private async withAudio(userId: string, word: any, force = false) {
+  private async withAudio(
+    userId: string,
+    word: any,
+    force: boolean | 'term' = false,
+  ) {
     try {
       const settings = await this.prisma.vocabSettings.findUnique({
         where: { userId },
@@ -221,7 +225,13 @@ export class VocabService {
     let updated: any = Object.keys(data).length
       ? await this.prisma.vocabWord.update({ where: { id: word.id }, data })
       : word;
-    updated = await this.withAudio(userId, updated, data.term !== undefined);
+    // El formulario manda siempre el termino: solo se regraba si cambio.
+    const termChanged = !!data.term && data.term !== word.term;
+    updated = await this.withAudio(
+      userId,
+      updated,
+      termChanged ? 'term' : false,
+    );
     return this.view(updated);
   }
 

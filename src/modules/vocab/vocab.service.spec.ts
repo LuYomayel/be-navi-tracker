@@ -535,6 +535,25 @@ describe('VocabService', () => {
     });
   });
 
+  describe('updateWord', () => {
+    beforeEach(() => {
+      prisma.vocabWord.findMany.mockResolvedValue([word({ term: 'thorough' })]);
+      prisma.vocabWord.update.mockImplementation(async ({ data }: any) =>
+        word({ term: 'thorough', ...data }),
+      );
+    });
+
+    it('guardar con el mismo termino no regraba el audio (se paga)', async () => {
+      await service.updateWord(userId, 'w1', { term: 'thorough', meaning: 'a fondo' } as any);
+      expect(audio.ensureAudio.mock.calls[0][2]).toBe(false);
+    });
+
+    it('si el termino cambio, regraba solo el de la palabra', async () => {
+      await service.updateWord(userId, 'w1', { term: 'throughout' } as any);
+      expect(audio.ensureAudio.mock.calls[0][2]).toBe('term');
+    });
+  });
+
   describe('deleteWord', () => {
     it('borra la palabra y sus audios', async () => {
       prisma.vocabWord.findMany.mockResolvedValue([word()]);

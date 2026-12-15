@@ -23,9 +23,16 @@ export interface AudioWord {
 /** Frase que se graba para una palabra: su ejemplo, o donde la leyo. */
 export function phraseToSpeak(word: AudioWord): string | null {
   const own = Array.isArray(word.sentences)
-    ? (word.sentences as unknown[]).find((s) => typeof s === 'string' && s.trim())
+    ? (word.sentences as unknown[]).find(
+        (s) => typeof s === 'string' && s.trim(),
+      )
     : null;
-  const text = (word.example || (own as string) || word.sourcePhrase || '').trim();
+  const text = (
+    word.example ||
+    (own as string) ||
+    word.sourcePhrase ||
+    ''
+  ).trim();
   return text ? text.slice(0, MAX_CHARS) : null;
 }
 
@@ -56,7 +63,8 @@ export class VocabAudioService {
   }
 
   async tts(text: string, voiceId?: string | null): Promise<Buffer> {
-    const voice = voiceId || process.env.ELEVENLABS_VOICE_ID || DEFAULT_VOICE_ID;
+    const voice =
+      voiceId || process.env.ELEVENLABS_VOICE_ID || DEFAULT_VOICE_ID;
     const res = await fetch(
       `https://api.elevenlabs.io/v1/text-to-speech/${voice}?output_format=mp3_44100_128`,
       {
@@ -76,7 +84,8 @@ export class VocabAudioService {
       throw new Error(`ElevenLabs ${res.status}: ${detail.slice(0, 200)}`);
     }
     const buffer = Buffer.from(await res.arrayBuffer());
-    if (buffer.length < 500) throw new Error('ElevenLabs devolvio un audio vacio');
+    if (buffer.length < 500)
+      throw new Error('ElevenLabs devolvio un audio vacio');
     return buffer;
   }
 
@@ -88,31 +97,45 @@ export class VocabAudioService {
 
   private async unlink(relPath?: string | null) {
     if (!relPath) return;
-    await fs.promises.unlink(path.join(uploadsDir(), relPath)).catch(() => null);
+    await fs.promises
+      .unlink(path.join(uploadsDir(), relPath))
+      .catch(() => null);
   }
 
   /**
    * Genera lo que falte: el audio de la palabra sola y el de su frase. Si la
-   * frase cambio, se regraba. Devuelve la palabra actualizada.
+   * frase cambio, se regraba. `force`: true regraba todo, 'term' solo la
+   * palabra. Cada grabacion se paga una vez: escuchar sirve el mp3 guardado.
+   * El nombre lleva un hash porque /uploads se cachea 7 dias en el celular.
    */
   async ensureAudio<T extends AudioWord>(
     word: T,
     voiceId?: string | null,
-    force = false,
+    force: boolean | 'term' = false,
   ): Promise<T> {
     if (!this.enabled()) return word;
     const data: Record<string, string | null> = {};
+    const hash = (text: string) =>
+      createHash('sha1')
+        .update(`${voiceId ?? ''}|${text}`)
+        .digest('hex')
+        .slice(0, 8);
 
     if (force || !word.audioTermPath) {
-      const rel = `vocab/${word.id}-term.mp3`;
+      const rel = `vocab/${word.id}-term-${hash(word.term)}.mp3`;
       await this.write(rel, await this.tts(word.term, voiceId));
+      if (word.audioTermPath !== rel) await this.unlink(word.audioTermPath);
       data.audioTermPath = rel;
     }
 
     const phrase = phraseToSpeak(word);
-    if (phrase && (force || phrase !== word.audioPhraseText || !word.audioPhrasePath)) {
-      const hash = createHash('sha1').update(phrase).digest('hex').slice(0, 8);
-      const rel = `vocab/${word.id}-phrase-${hash}.mp3`;
+    if (
+      phrase &&
+      (force === true ||
+        phrase !== word.audioPhraseText ||
+        !word.audioPhrasePath)
+    ) {
+      const rel = `vocab/${word.id}-phrase-${hash(phrase)}.mp3`;
       await this.write(rel, await this.tts(phrase, voiceId));
       if (word.audioPhrasePath && word.audioPhrasePath !== rel) {
         await this.unlink(word.audioPhrasePath);

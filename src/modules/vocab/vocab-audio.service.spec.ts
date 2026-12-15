@@ -69,13 +69,13 @@ describe('VocabAudioService', () => {
     expect(JSON.parse(fetchMock.mock.calls[1][1].body).text).toBe(
       'I did a thorough review.',
     );
-    expect(r.audioTermPath).toBe('vocab/w1-term.mp3');
+    expect(r.audioTermPath).toMatch(/^vocab\/w1-term-[0-9a-f]{8}\.mp3$/);
     expect(fs.existsSync(path.join(dir, r.audioTermPath as string))).toBe(true);
     expect(fs.existsSync(path.join(dir, r.audioPhrasePath as string))).toBe(true);
     expect(prisma.vocabWord.update).toHaveBeenCalledWith({
       where: { id: 'w1' },
       data: expect.objectContaining({
-        audioTermPath: 'vocab/w1-term.mp3',
+        audioTermPath: r.audioTermPath,
         audioPhraseText: 'I did a thorough review.',
       }),
     });
@@ -121,5 +121,24 @@ describe('VocabAudioService', () => {
       'https://api.test/uploads/vocab/w1-term.mp3',
     );
     expect(service.url(null)).toBeNull();
+  });
+
+  it('si cambio solo la palabra regraba esa y no la frase, con otro nombre (cache)', async () => {
+    fs.mkdirSync(path.join(dir, 'vocab'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'vocab/w1-term.mp3'), 'x');
+    const r = await service.ensureAudio(
+      word({
+        term: 'throughout',
+        audioTermPath: 'vocab/w1-term.mp3',
+        audioPhrasePath: 'vocab/w1-phrase-x.mp3',
+        audioPhraseText: 'I did a thorough review.',
+      }),
+      null,
+      'term',
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).text).toBe('throughout');
+    expect(r.audioTermPath).not.toBe('vocab/w1-term.mp3');
+    expect(fs.existsSync(path.join(dir, 'vocab/w1-term.mp3'))).toBe(false);
   });
 });
