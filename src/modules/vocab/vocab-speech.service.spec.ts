@@ -145,10 +145,31 @@ describe('VocabSpeechService', () => {
       expect(r.tips).toEqual([]);
     });
 
-    it('si no se entendio nada, no inventa consejos', async () => {
-      vocab.evaluatePronunciation.mockResolvedValue({ score: 10, text: 'x', words: [w('x', 'practice')] });
+    it('frase que no se entendio: pide repetir, no inventa consejos', async () => {
+      vocab.evaluatePronunciation.mockResolvedValue({
+        score: 10,
+        text: 'x y',
+        words: [w('x', 'practice'), w('y', 'practice')],
+      });
       const r = await service.pronunciation(userId, { samples });
       expect(ai.pronunciationTips).not.toHaveBeenCalled();
+      expect(r.unclear).toBe(true);
+    });
+
+    it('palabra suelta muy mal dicha: explica igual, no la manda a repetir', async () => {
+      vocab.evaluatePronunciation.mockResolvedValue({ score: 10, text: 'x', words: [w('x', 'practice')] });
+      const r = await service.pronunciation(userId, { samples });
+      expect(r.unclear).toBe(false);
+      expect(r.tips).toHaveLength(1);
+    });
+
+    it('palabra suelta en silencio: pide repetir', async () => {
+      vocab.evaluatePronunciation.mockResolvedValue({
+        score: 0,
+        text: 'x',
+        words: [{ ...w('x', 'practice'), heard: '' }],
+      });
+      const r = await service.pronunciation(userId, { samples });
       expect(r.unclear).toBe(true);
     });
 

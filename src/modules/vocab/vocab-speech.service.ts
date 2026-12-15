@@ -109,7 +109,12 @@ export class VocabSpeechService {
     },
   ) {
     const result = await this.vocab.evaluatePronunciation(userId, input);
-    const unclear = result.score < UNCLEAR_SCORE;
+    // Una palabra suelta tiene pocos sonidos: mal dicha ya da muy bajo, y ahi
+    // es cuando mas hace falta el consejo. Solo se repite si hubo silencio.
+    const unclear =
+      result.words.length > 1
+        ? result.score < UNCLEAR_SCORE
+        : !result.words.some((w) => w.heard);
     const rank = { practice: 0, close: 1, ok: 2 };
     // "a", "to", "the": en una frase se dicen a medias y el modelo marca de
     // mas, asi que no se explican ni quedan en rojo.
