@@ -1,5 +1,11 @@
 import { ServiceUnavailableException, BadRequestException } from '@nestjs/common';
-import { VocabAiService, parseCandidates, parseSentences } from './vocab-ai.service';
+import {
+  VocabAiService,
+  parseCandidates,
+  parseSentences,
+  parseSpeakingFeedback,
+  parseUsageNote,
+} from './vocab-ai.service';
 
 describe('vocab-ai', () => {
   describe('parseCandidates', () => {
@@ -113,6 +119,117 @@ describe('vocab-ai', () => {
       const sent = JSON.stringify(create.mock.calls[0][0].messages);
       expect(sent).toContain('mudanza a Auckland');
       expect(sent).not.toContain('calistenia');
+    });
+  });
+
+  describe('parseSpeakingFeedback', () => {
+    it('solo cuenta palabras que estan guardadas y limpia las sugerencias', () => {
+      const r = parseSpeakingFeedback(
+        JSON.stringify({
+          used: ['Arvo', 'inventada', 'arvo'],
+          suggestions: [
+            { said: 'I have heaps of works', better: 'I have heaps of work' },
+            { said: '', better: 'x' },
+          ],
+          summary: ' Se entendio todo. ',
+        }),
+        ['arvo', 'to reckon'],
+      );
+      expect(r).toEqual({
+        usedWords: ['arvo'],
+        suggestions: [{ said: 'I have heaps of works', better: 'I have heaps of work' }],
+        summary: 'Se entendio todo.',
+      });
+    });
+
+    it('respuesta rota: nada usado, sin sugerencias', () => {
+      expect(parseSpeakingFeedback('nope', ['arvo'])).toEqual({
+        usedWords: [],
+        suggestions: [],
+        summary: null,
+      });
+    });
+  });
+
+  describe('parseUsageNote', () => {
+    it('devuelve solo las guardadas que la nota dice que uso, con como la uso', () => {
+      const r = parseUsageNote(
+        JSON.stringify({
+          items: [
+            { term: 'To Reckon', how: 'I reckon it will rain' },
+            { term: 'no guardada', how: 'x' },
+            { term: 'arvo' },
+          ],
+        }),
+        ['to reckon', 'arvo'],
+      );
+      expect(r).toEqual([
+        { term: 'to reckon', note: 'I reckon it will rain' },
+        { term: 'arvo', note: null },
+      ]);
+    });
+  });
+
+  describe('voz', () => {
+    const prisma: any = { vocabSettings: { findUnique: jest.fn().mockResolvedValue(null) } };
+    const aiCost: any = { logFromCompletion: jest.fn(), logCost: jest.fn() };
+    const build = (transcribe?: jest.Mock, chat?: jest.Mock) => {
+      const s = new VocabAiService(prisma, aiCost);
+      (s as any).openai = transcribe
+        ? {
+            audio: { transcriptions: { create: transcribe } },
+            chat: { completions: { create: chat } },
+          }
+        : null;
+      return s;
+    };
+    const audio = Buffer.alloc(4000, 1).toString('base64');
+
+    beforeEach(() => jest.clearAllMocks());
+
+    it('transcribe devuelve el texto y loguea el costo', async () => {
+      const create = jest.fn().mockResolvedValue({
+        text: ' I reckon so. ',
+        usage: { input_tokens: 20, output_tokens: 5, total_tokens: 25 },
+      });
+      const t = await build(create).transcribe('u1', { audio, mime: 'audio/mp4', language: 'en' });
+      expect(t).toBe('I reckon so.');
+      expect(create.mock.calls[0][0]).toMatchObject({ model: 'gpt-4o-transcribe', language: 'en' });
+      expect(aiCost.logCost).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'u1', service: 'vocab-transcribe', totalTokens: 25 }),
+      );
+    });
+
+    it('transcribe rechaza audio vacio o silencio', async () => {
+      await expect(build(jest.fn()).transcribe('u1', { audio: '' })).rejects.toThrow(
+        BadRequestException,
+      );
+      const silent = jest.fn().mockResolvedValue({ text: '  ' });
+      await expect(build(silent).transcribe('u1', { audio })).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+
+    it('transcribe: si la IA falla avisa, no inventa', async () => {
+      const create = jest.fn().mockRejectedValue(new Error('boom'));
+      await expect(build(create).transcribe('u1', { audio })).rejects.toThrow(
+        ServiceUnavailableException,
+      );
+    });
+
+    it('speakingFeedback manda la transcripcion y las palabras guardadas', async () => {
+      const chat = jest.fn().mockResolvedValue({
+        choices: [{ message: { content: '{"used":["arvo"],"suggestions":[],"summary":"ok"}' } }],
+      });
+      const r = await build(jest.fn(), chat).speakingFeedback('u1', {
+        transcript: 'See you this arvo',
+        topic: 'tu semana',
+        terms: ['arvo'],
+      });
+      expect(r.usedWords).toEqual(['arvo']);
+      const sent = JSON.stringify(chat.mock.calls[0][0].messages);
+      expect(sent).toContain('See you this arvo');
+      expect(sent).toContain('tu semana');
     });
   });
 });

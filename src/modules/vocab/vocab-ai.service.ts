@@ -4,7 +4,7 @@ import {
   Logger,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import OpenAI from 'openai';
+import OpenAI, { toFile } from 'openai';
 import { PrismaService } from '../../config/prisma.service';
 import { AICostService } from '../ai-cost/ai-cost.service';
 import { aiJsonParams } from '../../common/ai/ai-model';
@@ -21,7 +21,8 @@ const MAX_TEXT = 40000;
 const MAX_PAGES = 12;
 const MAX_WORDS = 15;
 
-const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+const str = (v: unknown) =>
+  typeof v === 'string' && v.trim() ? v.trim() : null;
 
 function items(raw: string): any[] {
   try {
@@ -48,6 +49,73 @@ export function parseCandidates(raw: string): Candidate[] {
       phrase: str(it?.phrase),
       meaning: str(it?.meaning),
     });
+  }
+  return out;
+}
+
+export interface SpeakingFeedback {
+  usedWords: string[];
+  suggestions: { said: string; better: string }[];
+  summary: string | null;
+}
+
+const TRANSCRIBE_MODEL = 'gpt-4o-transcribe';
+// Precio aproximado del modelo de transcripcion (USD por millon de tokens).
+const TRANSCRIBE_IN_PER_M = 6;
+const TRANSCRIBE_OUT_PER_M = 10;
+const MAX_AUDIO_BYTES = 20 * 1024 * 1024;
+const MAX_SUGGESTIONS = 5;
+
+function parseObject(raw: string): any {
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/** termino normalizado → termino tal cual esta guardado. */
+function knownMap(terms: string[]): Map<string, string> {
+  return new Map(terms.map((t) => [normalizeTerm(t), t]));
+}
+
+/**
+ * Devolucion del desafio de hablar. Solo cuenta como usadas las palabras que
+ * el usuario tiene guardadas: lo que invente el modelo se descarta.
+ */
+export function parseSpeakingFeedback(
+  raw: string,
+  knownTerms: string[],
+): SpeakingFeedback {
+  const obj = parseObject(raw);
+  const known = knownMap(knownTerms);
+  const usedWords: string[] = [];
+  for (const u of Array.isArray(obj.used) ? obj.used : []) {
+    const term = known.get(normalizeTerm(String(u ?? '')));
+    if (term && !usedWords.includes(term)) usedWords.push(term);
+  }
+  const suggestions: { said: string; better: string }[] = [];
+  for (const it of Array.isArray(obj.suggestions) ? obj.suggestions : []) {
+    const said = str(it?.said);
+    const better = str(it?.better);
+    if (said && better) suggestions.push({ said, better });
+    if (suggestions.length >= MAX_SUGGESTIONS) break;
+  }
+  return { usedWords, suggestions, summary: str(obj.summary) };
+}
+
+/** Nota de voz "que palabras use" → palabras guardadas + como las uso. */
+export function parseUsageNote(
+  raw: string,
+  knownTerms: string[],
+): { term: string; note: string | null }[] {
+  const known = knownMap(knownTerms);
+  const out: { term: string; note: string | null }[] = [];
+  for (const it of items(raw)) {
+    const term = known.get(normalizeTerm(String(it?.term ?? '')));
+    if (!term || out.some((o) => o.term === term)) continue;
+    out.push({ term, note: str(it?.how) });
   }
   return out;
 }
@@ -198,6 +266,131 @@ Devolve SOLO un objeto JSON: {"items":[{"term":"el termino tal cual","sentences"
         'low',
       ),
       list,
+    );
+  }
+
+  // ── Voz ─────────────────────────────────────────────────────────────────
+
+  /** Audio grabado (base64) → texto. Sin `language` el modelo lo detecta. */
+  async transcribe(
+    userId: string,
+    input: { audio?: string | null; mime?: string | null; language?: string },
+  ): Promise<string> {
+    const openai = this.client();
+    const b64 = String(input.audio || '').replace(/^data:[^,]*,/, '');
+    const bytes = Buffer.from(b64, 'base64');
+    if (bytes.length < 1000) {
+      throw new BadRequestException('La grabacion esta vacia o es muy corta');
+    }
+    if (bytes.length > MAX_AUDIO_BYTES) {
+      throw new BadRequestException('La grabacion es muy larga');
+    }
+    const mime = str(input.mime)?.split(';')[0] || 'audio/webm';
+    const ext =
+      mime.includes('mp4') || mime.includes('m4a')
+        ? 'm4a'
+        : mime.includes('mpeg')
+          ? 'mp3'
+          : mime.includes('wav')
+            ? 'wav'
+            : mime.includes('ogg')
+              ? 'ogg'
+              : 'webm';
+
+    let res: any;
+    try {
+      res = await openai.audio.transcriptions.create({
+        file: await toFile(bytes, `audio.${ext}`, { type: mime }),
+        model: TRANSCRIBE_MODEL,
+        ...(input.language ? { language: input.language } : {}),
+      });
+    } catch (err) {
+      this.logger.error(`vocab-transcribe: ${(err as Error).message}`);
+      throw new ServiceUnavailableException(
+        'No se pudo transcribir el audio. Proba de nuevo en un rato.',
+      );
+    }
+
+    const usage = res?.usage;
+    if (usage && typeof usage.total_tokens === 'number') {
+      const inT = Number(usage.input_tokens) || 0;
+      const outT = Number(usage.output_tokens) || 0;
+      try {
+        await this.aiCost.logCost({
+          userId,
+          service: 'vocab-transcribe',
+          model: TRANSCRIBE_MODEL,
+          promptTokens: inT,
+          completionTokens: outT,
+          totalTokens: usage.total_tokens,
+          costUsd:
+            (inT * TRANSCRIBE_IN_PER_M + outT * TRANSCRIBE_OUT_PER_M) / 1e6,
+        });
+      } catch {
+        // el costo es informativo: no frena la transcripcion
+      }
+    }
+
+    const text = str(res?.text);
+    if (!text) {
+      throw new BadRequestException('No se escucho nada en la grabacion');
+    }
+    return text;
+  }
+
+  /** Desafio de hablar: que palabras guardadas uso y que sonaria mas natural. */
+  async speakingFeedback(
+    userId: string,
+    input: { transcript: string; topic?: string | null; terms: string[] },
+  ): Promise<SpeakingFeedback> {
+    this.client();
+    const prompt = `Sos profesor de ingles de un hispanohablante avanzado que quiere sonar natural (ingles de Australia / Nueva Zelanda).
+Esta es la TRANSCRIPCION de lo que dijo hablando ${input.topic ? `sobre: "${input.topic}"` : 'libremente'}:
+"""${input.transcript.slice(0, 12000)}"""
+
+Palabras y expresiones que tiene guardadas para practicar:
+${input.terms.length ? input.terms.map((t) => `- ${t}`).join('\n') : '(ninguna)'}
+
+Devolve SOLO un objeto JSON:
+{"used":["las guardadas que realmente uso, escritas tal cual estan en la lista (cuenta cualquier conjugacion)"],"suggestions":[{"said":"lo que dijo, textual","better":"como lo diria un nativo"}],"summary":"una o dos oraciones en espaniol rioplatense: que salio bien y que practicar"}
+
+Reglas: hasta ${MAX_SUGGESTIONS} sugerencias, solo donde de verdad sonaria mas natural o habia un error. No inventes frases que no dijo. Si no uso ninguna guardada, "used" va vacio.`;
+    return parseSpeakingFeedback(
+      await this.ask(
+        userId,
+        'vocab-speaking',
+        [{ type: 'text', text: prompt }],
+        2500,
+        'low',
+      ),
+      input.terms,
+    );
+  }
+
+  /** Nota de voz despues de clase: cuales de las guardadas cuenta que uso. */
+  async usagesFromNote(
+    userId: string,
+    input: { transcript: string; terms: string[] },
+  ): Promise<{ term: string; note: string | null }[]> {
+    this.client();
+    const prompt = `Una persona que estudia ingles grabo una nota de voz (puede estar en espaniol, en ingles o mezclada) contando que palabras o expresiones USO en una clase o charla real.
+TRANSCRIPCION:
+"""${input.transcript.slice(0, 12000)}"""
+
+Sus palabras guardadas:
+${input.terms.map((t) => `- ${t}`).join('\n')}
+
+Devolve SOLO un objeto JSON: {"items":[{"term":"la guardada, tal cual esta en la lista","how":"la frase que dijo con esa palabra, si la cuenta; si no, null"}]}
+Inclui solo las guardadas que dice haber usado (o que claramente uso al hablar). Si dice que NO la uso, no va.`;
+    return parseUsageNote(
+      await this.ask(
+        userId,
+        'vocab-usage-note',
+        [{ type: 'text', text: prompt }],
+        1500,
+        'low',
+      ),
+      input.terms,
     );
   }
 }

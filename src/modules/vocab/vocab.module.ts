@@ -7,6 +7,7 @@ import { VocabController } from './vocab.controller';
 import { VocabService } from './vocab.service';
 import { VocabAudioService } from './vocab-audio.service';
 import { VocabAiService } from './vocab-ai.service';
+import { VocabSpeechService } from './vocab-speech.service';
 import { PronunciationEngine } from './pronunciation-engine';
 
 @Module({
@@ -16,6 +17,7 @@ import { PronunciationEngine } from './pronunciation-engine';
     VocabService,
     VocabAudioService,
     VocabAiService,
+    VocabSpeechService,
     PronunciationEngine,
     PrismaService,
   ],

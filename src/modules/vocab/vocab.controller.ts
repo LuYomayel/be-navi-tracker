@@ -15,6 +15,7 @@ import { Throttle } from '@nestjs/throttler';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { VocabService, WordFilter } from './vocab.service';
 import { VocabAiService } from './vocab-ai.service';
+import { VocabSpeechService } from './vocab-speech.service';
 
 /** base64 de Float32 little-endian (PCM mono 16 kHz) → muestras. */
 export function decodePcm(base64: unknown): Float32Array {
@@ -36,6 +37,7 @@ export class VocabController {
   constructor(
     private readonly vocab: VocabService,
     private readonly ai: VocabAiService,
+    private readonly speech: VocabSpeechService,
   ) {}
 
   /** Todo lo que la pantalla necesita al abrir, en un solo pedido. */
@@ -66,13 +68,20 @@ export class VocabController {
   ) {
     return {
       success: true,
-      data: await this.vocab.list(req.user.userId, { filter, search, classDate }),
+      data: await this.vocab.list(req.user.userId, {
+        filter,
+        search,
+        classDate,
+      }),
     };
   }
 
   @Post('words')
   async add(@Body() body: any, @Req() req: any) {
-    return { success: true, data: await this.vocab.addWord(req.user.userId, body) };
+    return {
+      success: true,
+      data: await this.vocab.addWord(req.user.userId, body),
+    };
   }
 
   @Put('words/:id')
@@ -85,7 +94,10 @@ export class VocabController {
 
   @Delete('words/:id')
   async remove(@Param('id') id: string, @Req() req: any) {
-    return { success: true, data: await this.vocab.deleteWord(req.user.userId, id) };
+    return {
+      success: true,
+      data: await this.vocab.deleteWord(req.user.userId, id),
+    };
   }
 
   @Get('due')
@@ -111,12 +123,18 @@ export class VocabController {
 
   @Get('words/:id/usages')
   async usages(@Param('id') id: string, @Req() req: any) {
-    return { success: true, data: await this.vocab.usages(req.user.userId, id) };
+    return {
+      success: true,
+      data: await this.vocab.usages(req.user.userId, id),
+    };
   }
 
   @Get('day')
   async day(@Query('date') date: string, @Req() req: any) {
-    return { success: true, data: await this.vocab.wordsOfDay(req.user.userId, date) };
+    return {
+      success: true,
+      data: await this.vocab.wordsOfDay(req.user.userId, date),
+    };
   }
 
   @Get('class')
@@ -150,14 +168,19 @@ export class VocabController {
 
   @Get('challenge')
   async challenge(@Req() req: any) {
-    return { success: true, data: await this.vocab.weeklyChallenge(req.user.userId) };
+    return {
+      success: true,
+      data: await this.vocab.weeklyChallenge(req.user.userId),
+    };
   }
 
   @Put('challenge')
   async challengeTopic(@Body() body: any, @Req() req: any) {
     return {
       success: true,
-      data: await this.vocab.weeklyChallenge(req.user.userId, { topic: body?.topic }),
+      data: await this.vocab.weeklyChallenge(req.user.userId, {
+        topic: body?.topic,
+      }),
     };
   }
 
@@ -172,6 +195,33 @@ export class VocabController {
     };
   }
 
+  /** Desafio grabado: transcribe, dice que palabras uso y que sonaria mas natural. */
+  @Post('challenge/audio')
+  @Throttle({ default: { ttl: 60000, limit: 5 } })
+  async challengeAudio(@Body() body: any, @Req() req: any) {
+    return {
+      success: true,
+      data: await this.speech.challengeFromAudio(req.user.userId, {
+        audio: body?.audio,
+        mime: body?.mime,
+      }),
+    };
+  }
+
+  /** Nota de voz despues de clase: marca como uso real lo que cuenta que uso. */
+  @Post('voice-note')
+  @Throttle({ default: { ttl: 60000, limit: 5 } })
+  async voiceNote(@Body() body: any, @Req() req: any) {
+    return {
+      success: true,
+      data: await this.speech.voiceNote(req.user.userId, {
+        audio: body?.audio,
+        mime: body?.mime,
+        context: body?.context,
+      }),
+    };
+  }
+
   @Get('stats')
   async stats(@Req() req: any) {
     return { success: true, data: await this.vocab.stats(req.user.userId) };
@@ -179,7 +229,10 @@ export class VocabController {
 
   @Get('settings')
   async settings(@Req() req: any) {
-    return { success: true, data: await this.vocab.getSettings(req.user.userId) };
+    return {
+      success: true,
+      data: await this.vocab.getSettings(req.user.userId),
+    };
   }
 
   @Put('settings')
@@ -195,7 +248,11 @@ export class VocabController {
   async audio(@Body() body: any, @Req() req: any) {
     return {
       success: true,
-      data: await this.vocab.generateAudio(req.user.userId, body?.word, !!body?.force),
+      data: await this.vocab.generateAudio(
+        req.user.userId,
+        body?.word,
+        !!body?.force,
+      ),
     };
   }
 
