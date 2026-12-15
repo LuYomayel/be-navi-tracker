@@ -286,7 +286,7 @@ export class VocabController {
   async pronunciation(@Body() body: any, @Req() req: any) {
     return {
       success: true,
-      data: await this.vocab.evaluatePronunciation(req.user.userId, {
+      data: await this.speech.pronunciation(req.user.userId, {
         word: body?.wordId || body?.word,
         text: body?.text,
         samples: decodePcm(body?.audio),

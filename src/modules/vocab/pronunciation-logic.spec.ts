@@ -128,3 +128,44 @@ describe('pronunciation-logic', () => {
     });
   });
 });
+
+describe('wordFeedback', () => {
+  const { wordFeedback, alignPhonemes, splitPhonemes } = jest.requireActual(
+    './pronunciation-logic',
+  );
+  const run = (words: [string, string][], phrase: string, heard: string) =>
+    wordFeedback(
+      words.map(([word, ipa]) => ({ word, ipa })),
+      alignPhonemes(splitPhonemes(phrase), splitPhonemes(heard)),
+    );
+
+  it('reparte los sonidos por palabra y marca solo la que fallo', () => {
+    const r = run([['big', 'bɪɡ'], ['laptop', 'læptɑp']], 'bɪɡ læptɑp', 'bɪɡ læbɑ');
+    expect(r.map((w: any) => [w.word, w.status])).toEqual([
+      ['big', 'ok'],
+      ['laptop', 'practice'],
+    ]);
+    expect(r[1].heard).toContain('l');
+  });
+
+  it('un solo sonido mal en una palabra larga es "casi"', () => {
+    const r = run([['laptop', 'læptɑp']], 'læptɑp', 'læptɑk');
+    expect(r[0].status).toBe('close');
+  });
+
+  it('sonidos vecinos (acento) no cuentan como error', () => {
+    const r = run([['this', 'ðɪs']], 'ðɪs', 'θiz');
+    expect(r[0].status).toBe('ok');
+  });
+
+  it('aguanta que en la frase una palabra suene distinta que suelta', () => {
+    // "of the": suelto ɒv + ðə, en la frase əvðə pegado
+    const r = run([['of', 'ɒv'], ['the', 'ðə'], ['job', 'dʒɑb']], 'əvðə dʒɑb', 'əvðə dʒɑb');
+    expect(r.map((w: any) => w.status)).toEqual(['ok', 'ok', 'ok']);
+  });
+
+  it('una palabra que no se escucho es para practicar', () => {
+    const r = run([['big', 'bɪɡ'], ['job', 'dʒɑb']], 'bɪɡ dʒɑb', 'bɪɡ');
+    expect(r[1]).toMatchObject({ word: 'job', status: 'practice', heard: '' });
+  });
+});

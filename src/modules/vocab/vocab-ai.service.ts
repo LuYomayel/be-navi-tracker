@@ -120,6 +120,41 @@ export function parseUsageNote(
   return out;
 }
 
+export interface PronunciationTip {
+  word: string;
+  /** Como sono, escrito como se lee en castellano. */
+  sounded: string | null;
+  /** Como decirla, escrito como se lee en castellano. */
+  say: string;
+  tip: string | null;
+}
+
+/** Simbolos foneticos o sonidos entre barras: al usuario no le dicen nada. */
+const PHONETIC = /[\u0250-\u02ffæðøœŋθʌɑɒɔəɛɜɪʊ]|\/[^/\s]{1,4}\//;
+
+/**
+ * Consejos en castellano. Lo que venga con simbolos foneticos se descarta, y
+ * sin un "decilo asi" legible no hay consejo.
+ */
+export function parsePronunciationTips(
+  raw: string,
+  words: string[],
+): PronunciationTip[] {
+  const plain = (v: unknown) => {
+    const t = str(v);
+    return t && !PHONETIC.test(t) ? t : null;
+  };
+  const known = knownMap(words);
+  const out: PronunciationTip[] = [];
+  for (const it of items(raw)) {
+    const word = known.get(normalizeTerm(String(it?.word ?? '')));
+    const say = plain(it?.say);
+    if (!word || !say || out.some((o) => o.word === word)) continue;
+    out.push({ word, sounded: plain(it?.sounded), say, tip: plain(it?.tip) });
+  }
+  return out;
+}
+
 /** Frases por palabra, en el orden en que se pidieron. */
 export function parseSentences(
   raw: string,
@@ -171,7 +206,7 @@ export class VocabAiService {
     service: string,
     content: OpenAI.Chat.Completions.ChatCompletionContentPart[],
     maxTokens: number,
-    effort: 'low' | 'medium',
+    effort: 'none' | 'low' | 'medium',
   ): Promise<string> {
     const openai = this.client();
     try {
@@ -364,6 +399,45 @@ Reglas: hasta ${MAX_SUGGESTIONS} sugerencias, solo donde de verdad sonaria mas n
         'low',
       ),
       input.terms,
+    );
+  }
+
+  /** Traduce los sonidos que fallaron a consejos que entiende cualquiera. */
+  async pronunciationTips(
+    userId: string,
+    input: {
+      text: string;
+      words: { word: string; expected: string; heard: string }[];
+    },
+  ): Promise<PronunciationTip[]> {
+    this.client();
+    const prompt = `Ayudas a un argentino a pronunciar mejor en ingles. NO sabe fonetica: jamas uses simbolos foneticos ni terminos tecnicos (nada de "schwa", "fonema", "fricativa", "vocal abierta").
+Tenia que decir: "${input.text}"
+Un programa comparo los sonidos de estas palabras (los datos en IPA son solo para vos; "se escucho" es aproximado):
+${input.words
+  .map(
+    (w) =>
+      `- ${w.word}: esperado ${w.expected} | se escucho ${w.heard || '(nada)'}`,
+  )
+  .join('\n')}
+
+Devolve SOLO un objeto JSON: {"items":[{"word":"la palabra tal cual","sounded":"como sono, escrito como lo leeria un argentino; null si no se escucho","say":"como decirla, escrito como lo leeria un argentino, en silabas separadas por guion y la fuerte en MAYUSCULAS","tip":"UNA oracion corta en rioplatense (vos) con que hacer distinto"}]}
+
+Reglas:
+- "sounded" y "say" usan solo letras del castellano (podes usar "sh" y "z"). Ejemplo de tono: word "laptop", sounded "lábto", say "LÁP-top", tip "Cerrá los labios en las dos P; te comiste la última."
+- Un argentino lee la Z igual que la S. Para el "th" de "think" escribi "th" y en el tip aclara: como la Z de los espanioles, con la lengua entre los dientes. Para el "th" de "the" escribi "d" suave.
+- "sounded" tiene que poder leerse en voz alta: nada de consonantes amontonadas.
+- El tip explica lo que fallo segun los datos, con la boca o comparando con un sonido conocido. No inventes otros errores.
+- Si la diferencia es minima, decilo asi.`;
+    return parsePronunciationTips(
+      await this.ask(
+        userId,
+        'vocab-pronunciation',
+        [{ type: 'text', text: prompt }],
+        900,
+        'none',
+      ),
+      input.words.map((w) => w.word),
     );
   }
 

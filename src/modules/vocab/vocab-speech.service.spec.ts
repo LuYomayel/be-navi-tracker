@@ -86,4 +86,78 @@ describe('VocabSpeechService', () => {
       expect(r.marked).toEqual([]);
     });
   });
+
+  describe('pronunciation', () => {
+    const w = (word: string, status: string, expected = 'abcd') => ({
+      word,
+      status,
+      expected,
+      heard: 'ab',
+    });
+    const samples = new Float32Array(16000);
+
+    beforeEach(() => {
+      vocab.evaluatePronunciation = jest.fn();
+      ai.pronunciationTips = jest
+        .fn()
+        .mockResolvedValue([{ word: 'laptop', sounded: 'lábto', say: 'LÁP-top', tip: null }]);
+    });
+
+    it('pide consejos para las peores primero, hasta 3, sin palabritas cortas', async () => {
+      vocab.evaluatePronunciation.mockResolvedValue({
+        score: 60,
+        text: 'a b c d e',
+        words: [
+          w('casi1', 'close'),
+          w('a', 'practice', 'a'),
+          w('mal1', 'practice'),
+          w('bien', 'ok'),
+          w('mal2', 'practice'),
+          w('casi2', 'close'),
+        ],
+      });
+      const r = await service.pronunciation(userId, { samples });
+      expect(ai.pronunciationTips.mock.calls[0][1].words.map((x: any) => x.word)).toEqual([
+        'mal1',
+        'mal2',
+        'casi1',
+      ]);
+      expect(r.tips).toHaveLength(1);
+      expect(r.score).toBe(60);
+      // la palabrita corta no queda en rojo sin explicacion
+      expect(r.words.find((x: any) => x.word === 'a')!.status).toBe('close');
+    });
+
+    it('con buen puntaje no explica los "casi": suelen ser ruido del modelo', async () => {
+      vocab.evaluatePronunciation.mockResolvedValue({
+        score: 82,
+        text: 'x y',
+        words: [w('x', 'close'), w('y', 'practice')],
+      });
+      await service.pronunciation(userId, { samples });
+      expect(ai.pronunciationTips.mock.calls[0][1].words.map((x: any) => x.word)).toEqual(['y']);
+    });
+
+    it('todo bien: no gasta la llamada', async () => {
+      vocab.evaluatePronunciation.mockResolvedValue({ score: 100, text: 'x', words: [w('x', 'ok')] });
+      const r = await service.pronunciation(userId, { samples });
+      expect(ai.pronunciationTips).not.toHaveBeenCalled();
+      expect(r.tips).toEqual([]);
+    });
+
+    it('si no se entendio nada, no inventa consejos', async () => {
+      vocab.evaluatePronunciation.mockResolvedValue({ score: 10, text: 'x', words: [w('x', 'practice')] });
+      const r = await service.pronunciation(userId, { samples });
+      expect(ai.pronunciationTips).not.toHaveBeenCalled();
+      expect(r.unclear).toBe(true);
+    });
+
+    it('si la IA falla igual devuelve el resultado', async () => {
+      vocab.evaluatePronunciation.mockResolvedValue({ score: 60, text: 'x', words: [w('x', 'practice')] });
+      ai.pronunciationTips.mockRejectedValue(new Error('caida'));
+      const r = await service.pronunciation(userId, { samples });
+      expect(r.score).toBe(60);
+      expect(r.tips).toEqual([]);
+    });
+  });
 });

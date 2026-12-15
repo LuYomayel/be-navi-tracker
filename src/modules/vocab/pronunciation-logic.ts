@@ -22,7 +22,19 @@ export interface PronunciationResult {
 }
 
 /** Unidades de mas de un caracter que son UN sonido. */
-const UNITS = ['tʃ', 'dʒ', 'aɪ', 'aʊ', 'eɪ', 'oʊ', 'əʊ', 'ɔɪ', 'ɪə', 'eə', 'ʊə'];
+const UNITS = [
+  'tʃ',
+  'dʒ',
+  'aɪ',
+  'aʊ',
+  'eɪ',
+  'oʊ',
+  'əʊ',
+  'ɔɪ',
+  'ɪə',
+  'eə',
+  'ʊə',
+];
 
 /**
  * Variantes que para el oido son el mismo sonido: se unifican antes de
@@ -107,7 +119,10 @@ function substitutionCost(a: string, b: string): number {
 }
 
 /** Alinea esperado vs escuchado (distancia de edicion con costos por cercania). */
-export function alignPhonemes(expected: string[], heard: string[]): PhonemeOp[] {
+export function alignPhonemes(
+  expected: string[],
+  heard: string[],
+): PhonemeOp[] {
   const n = expected.length;
   const m = heard.length;
   const INS = 1;
@@ -200,4 +215,71 @@ export function evaluatePronunciation(
   }
 
   return best ?? { score: 0, detail: [], toPractice: [], heard, expected: [] };
+}
+
+export interface WordFeedback {
+  word: string;
+  /** ok = salio · close = casi (pocos sonidos mal) · practice = a practicar */
+  status: 'ok' | 'close' | 'practice';
+  expected: string;
+  heard: string;
+}
+
+/** Con hasta un tercio de los sonidos mal, la palabra es "casi". */
+const CLOSE_MAX_BAD = 1 / 3;
+
+/**
+ * Reparte el resultado por palabra, para mostrar palabras y no fonemas.
+ * En una frase los sonidos se pegan y cambian ("of the"), asi que se alinean
+ * los de cada palabra suelta contra los esperados de la frase entera.
+ */
+export function wordFeedback(
+  words: { word: string; ipa: string }[],
+  detail: PhonemeOp[],
+): WordFeedback[] {
+  if (!words.length) return [];
+  const loose: string[] = [];
+  const owner: number[] = [];
+  words.forEach((w, i) => {
+    for (const p of splitPhonemes(w.ipa)) {
+      loose.push(p);
+      owner.push(i);
+    }
+  });
+  const phrase = detail.flatMap((o) =>
+    o.expected === null ? [] : [o.expected],
+  );
+
+  // A que palabra pertenece cada sonido esperado de la frase.
+  const wordOf: number[] = [];
+  let li = 0;
+  let last = 0;
+  for (const op of alignPhonemes(loose, phrase)) {
+    if (op.expected !== null) last = owner[li++];
+    if (op.heard !== null) wordOf.push(last);
+  }
+
+  const acc = words.map(() => ({ total: 0, bad: 0, expected: '', heard: '' }));
+  let pi = 0;
+  let current = 0;
+  for (const op of detail) {
+    if (op.expected !== null) {
+      current = wordOf[pi++] ?? current;
+      acc[current].total++;
+      acc[current].expected += op.expected;
+      if (op.status === 'wrong' || op.status === 'missing') acc[current].bad++;
+    }
+    acc[current].heard += op.heard ?? '';
+  }
+
+  return words.map(({ word }, i) => {
+    const { total, bad, expected, heard } = acc[i];
+    const status =
+      !total || !bad
+        ? 'ok'
+        : bad / total <= CLOSE_MAX_BAD
+          ? 'close'
+          : 'practice';
+    return { word, status, expected, heard };
+  });
 }

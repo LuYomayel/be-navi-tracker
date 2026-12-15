@@ -5,6 +5,7 @@ import {
   parseSentences,
   parseSpeakingFeedback,
   parseUsageNote,
+  parsePronunciationTips,
 } from './vocab-ai.service';
 
 describe('vocab-ai', () => {
@@ -230,6 +231,40 @@ describe('vocab-ai', () => {
       const sent = JSON.stringify(chat.mock.calls[0][0].messages);
       expect(sent).toContain('See you this arvo');
       expect(sent).toContain('tu semana');
+    });
+  });
+
+  describe('parsePronunciationTips', () => {
+    it('devuelve el consejo de cada palabra pedida', () => {
+      const r = parsePronunciationTips(
+        JSON.stringify({
+          items: [
+            { word: 'Laptop', sounded: 'lábto', say: 'LÁP-top', tip: 'Cerrá los labios al final, sin soltar.' },
+            { word: 'otra', sounded: 'x', say: 'x', tip: 'x' },
+          ],
+        }),
+        ['laptop'],
+      );
+      expect(r).toEqual([
+        { word: 'laptop', sounded: 'lábto', say: 'LÁP-top', tip: 'Cerrá los labios al final, sin soltar.' },
+      ]);
+    });
+
+    it('descarta todo lo que traiga simbolos foneticos', () => {
+      const r = parsePronunciationTips(
+        JSON.stringify({
+          items: [
+            { word: 'laptop', sounded: 'ləbto', say: 'LÁP-top', tip: 'Practicá la /p/ final' },
+            { word: 'job', sounded: null, say: 'dʒɑb', tip: 'x' },
+          ],
+        }),
+        ['laptop', 'job'],
+      );
+      expect(r).toEqual([{ word: 'laptop', sounded: null, say: 'LÁP-top', tip: null }]);
+    });
+
+    it('respuesta rota: sin consejos', () => {
+      expect(parsePronunciationTips('nope', ['laptop'])).toEqual([]);
     });
   });
 });

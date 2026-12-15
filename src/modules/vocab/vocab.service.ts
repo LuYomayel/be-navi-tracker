@@ -15,7 +15,7 @@ import {
   PronunciationEngine,
   SAMPLE_RATE,
 } from './pronunciation-engine';
-import { evaluatePronunciation } from './pronunciation-logic';
+import { evaluatePronunciation, wordFeedback } from './pronunciation-logic';
 import {
   LADDER,
   WORD_KINDS,
@@ -84,9 +84,12 @@ export class VocabService {
   ) {}
 
   /** La palabra como la ven la app y las tools: con los links al audio. */
-  view<T extends { audioTermPath?: string | null; audioPhrasePath?: string | null }>(
-    word: T,
-  ) {
+  view<
+    T extends {
+      audioTermPath?: string | null;
+      audioPhrasePath?: string | null;
+    },
+  >(word: T) {
     return {
       ...word,
       audioTermUrl: this.audio.url(word.audioTermPath),
@@ -126,7 +129,8 @@ export class VocabService {
     for (const k of ['sourcePhrase', 'source', 'meaning', 'example'] as const) {
       if (dto[k] !== undefined) data[k] = clean(dto[k]);
     }
-    if (dto.sentences !== undefined) data.sentences = cleanSentences(dto.sentences);
+    if (dto.sentences !== undefined)
+      data.sentences = cleanSentences(dto.sentences);
     if (dto.classDate !== undefined) {
       const date = clean(dto.classDate);
       if (date && !DATE_RE.test(date)) {
@@ -147,7 +151,9 @@ export class VocabService {
       .trim();
     if (!term) throw new BadRequestException('Falta la palabra o expresion');
     if (term.length > 180) {
-      throw new BadRequestException('Es demasiado larga para una palabra o expresion');
+      throw new BadRequestException(
+        'Es demasiado larga para una palabra o expresion',
+      );
     }
 
     const today = getLocalDateString();
@@ -259,7 +265,10 @@ export class VocabService {
   ) {
     const today = getLocalDateString();
     const words = await this.prisma.vocabWord.findMany({
-      where: { userId, ...(opts.classDate ? { classDate: opts.classDate } : {}) },
+      where: {
+        userId,
+        ...(opts.classDate ? { classDate: opts.classDate } : {}),
+      },
       include: { usages: { select: { context: true, date: true } } },
       orderBy: { createdAt: 'desc' },
     });
@@ -272,7 +281,11 @@ export class VocabService {
         return {
           ...this.view(rest),
           realUses: real.length,
-          lastUsedDate: real.map((u) => u.date).sort().pop() ?? null,
+          lastUsedDate:
+            real
+              .map((u) => u.date)
+              .sort()
+              .pop() ?? null,
           due: rest.nextReviewDate !== null && rest.nextReviewDate <= today,
         };
       })
@@ -364,7 +377,11 @@ export class VocabService {
   async markUsed(
     userId: string,
     refs: string[],
-    opts: { date?: string | null; context?: string | null; note?: string | null },
+    opts: {
+      date?: string | null;
+      context?: string | null;
+      note?: string | null;
+    },
   ) {
     const date = opts.date || getLocalDateString();
     if (!DATE_RE.test(date)) {
@@ -417,7 +434,9 @@ export class VocabService {
       await this.goals.syncExternal(userId, GOAL_KEY, { value });
     } catch (err) {
       if (!(err instanceof NotFoundException)) {
-        this.logger.warn(`No se actualizo el objetivo: ${(err as Error).message}`);
+        this.logger.warn(
+          `No se actualizo el objetivo: ${(err as Error).message}`,
+        );
       }
     }
     return value;
@@ -509,8 +528,7 @@ export class VocabService {
         term: w.term,
         status: w.status,
         addedDate: w.addedDate,
-        realUses: (w.usages || []).filter((u) => isRealUsage(u.context))
-          .length,
+        realUses: (w.usages || []).filter((u) => isRealUsage(u.context)).length,
       })),
     );
   }
@@ -600,7 +618,11 @@ export class VocabService {
    */
   async evaluatePronunciation(
     userId: string,
-    input: { word?: string | null; text?: string | null; samples: Float32Array },
+    input: {
+      word?: string | null;
+      text?: string | null;
+      samples: Float32Array;
+    },
   ) {
     const samples = input.samples;
     if (!samples || samples.length < SAMPLE_RATE * 0.3) {
@@ -631,7 +653,22 @@ export class VocabService {
         detail: result.detail as any,
       },
     });
-    return { id: attempt.id, text, ...result };
+    const words = await Promise.all(
+      text
+        .split(/\s+/)
+        .map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''))
+        .filter(Boolean)
+        .map(async (w) => ({
+          word: w,
+          ipa: (await this.engine.expected(w))[0] ?? '',
+        })),
+    );
+    return {
+      id: attempt.id,
+      text,
+      ...result,
+      words: wordFeedback(words, result.detail),
+    };
   }
 
   async pronunciationHistory(userId: string, ref?: string | null, take = 30) {
@@ -682,32 +719,42 @@ export class VocabService {
 
   async stats(userId: string) {
     const today = getLocalDateString();
-    const [words, reviews, usages, challengesDone, attempts] = await Promise.all([
-      this.prisma.vocabWord.findMany({
-        where: { userId },
-        select: { id: true, status: true, addedDate: true, nextReviewDate: true },
-      }),
-      this.prisma.vocabReview.findMany({
-        where: { userId },
-        select: { result: true },
-      }),
-      this.prisma.vocabUsage.findMany({
-        where: { userId },
-        select: { wordId: true, context: true },
-      }),
-      this.prisma.speakingChallenge.count({ where: { userId, status: 'done' } }),
-      this.prisma.pronunciationAttempt.findMany({
-        where: { userId },
-        orderBy: { createdAt: 'desc' },
-        take: 20,
-        select: { score: true },
-      }),
-    ]);
+    const [words, reviews, usages, challengesDone, attempts] =
+      await Promise.all([
+        this.prisma.vocabWord.findMany({
+          where: { userId },
+          select: {
+            id: true,
+            status: true,
+            addedDate: true,
+            nextReviewDate: true,
+          },
+        }),
+        this.prisma.vocabReview.findMany({
+          where: { userId },
+          select: { result: true },
+        }),
+        this.prisma.vocabUsage.findMany({
+          where: { userId },
+          select: { wordId: true, context: true },
+        }),
+        this.prisma.speakingChallenge.count({
+          where: { userId, status: 'done' },
+        }),
+        this.prisma.pronunciationAttempt.findMany({
+          where: { userId },
+          orderBy: { createdAt: 'desc' },
+          take: 20,
+          select: { score: true },
+        }),
+      ]);
     return {
       ...computeStats(words, reviews, usages, today),
       challengesDone,
       pronunciationAvg: attempts.length
-        ? Math.round(attempts.reduce((a, p) => a + p.score, 0) / attempts.length)
+        ? Math.round(
+            attempts.reduce((a, p) => a + p.score, 0) / attempts.length,
+          )
         : null,
     };
   }

@@ -1,12 +1,19 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../config/prisma.service';
 import { VocabService } from './vocab.service';
-import { VocabAiService } from './vocab-ai.service';
+import { PronunciationTip, VocabAiService } from './vocab-ai.service';
 
 export interface AudioInput {
   audio: string;
   mime?: string | null;
 }
+
+/** Consejos por grabacion: mas de tres no se practican. */
+const MAX_TIPS = 3;
+/** Debajo de esto no es mala pronunciacion: no se entendio la grabacion. */
+const UNCLEAR_SCORE = 25;
+/** Desde aca los "casi" no se explican: una voz nativa tambien los tiene. */
+const GOOD_SCORE = 80;
 
 /**
  * Lo que se hace hablando: el desafio semanal grabado (devuelve que palabras
@@ -15,6 +22,8 @@ export interface AudioInput {
  */
 @Injectable()
 export class VocabSpeechService {
+  private readonly logger = new Logger(VocabSpeechService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly vocab: VocabService,
@@ -88,5 +97,53 @@ export class VocabSpeechService {
       }
     }
     return { transcript, marked, usedReal };
+  }
+
+  /** Evalua la grabacion y explica en castellano las palabras que fallaron. */
+  async pronunciation(
+    userId: string,
+    input: {
+      word?: string | null;
+      text?: string | null;
+      samples: Float32Array;
+    },
+  ) {
+    const result = await this.vocab.evaluatePronunciation(userId, input);
+    const unclear = result.score < UNCLEAR_SCORE;
+    const rank = { practice: 0, close: 1, ok: 2 };
+    // "a", "to", "the": en una frase se dicen a medias y el modelo marca de
+    // mas, asi que no se explican ni quedan en rojo.
+    const isShort = (w: { expected: string }) =>
+      result.words.length > 1 && w.expected.length <= 2;
+    const words = result.words.map((w) =>
+      isShort(w) && w.status === 'practice'
+        ? { ...w, status: 'close' as const }
+        : w,
+    );
+    const toExplain = words
+      .filter(
+        (w) =>
+          !isShort(w) &&
+          (w.status === 'practice' ||
+            (w.status === 'close' && result.score < GOOD_SCORE)),
+      )
+      .sort((a, b) => rank[a.status] - rank[b.status])
+      .slice(0, MAX_TIPS);
+
+    let tips: PronunciationTip[] = [];
+    if (toExplain.length && !unclear) {
+      try {
+        tips = await this.ai.pronunciationTips(userId, {
+          text: result.text,
+          words: toExplain,
+        });
+      } catch (err) {
+        // sin consejos igual sirve: se ven las palabras marcadas
+        this.logger.warn(
+          `consejos de pronunciacion: ${(err as Error).message}`,
+        );
+      }
+    }
+    return { ...result, words, unclear, tips };
   }
 }
