@@ -16,6 +16,9 @@ import { GoalSessionService } from '../goal/goal-session.service';
 import { GoalCalendarService } from '../goal/goal-calendar.service';
 import { BrainDumpService } from '../goal/brain-dump.service';
 import { registerGoalTools, resolveFund } from './goal-tools';
+import { registerVocabTools } from './vocab-tools';
+import { VocabService } from '../vocab/vocab.service';
+import { VocabAiService } from '../vocab/vocab-ai.service';
 import { BriefingService } from '../briefing/briefing.service';
 import { AnalyzeFoodService } from '../analyze-food/analyze-food.service';
 import { TrelloService } from '../trello/trello.service';
@@ -126,6 +129,8 @@ export class McpServerFactory {
     private readonly goalSessions: GoalSessionService,
     private readonly goalCalendar: GoalCalendarService,
     private readonly brainDump: BrainDumpService,
+    private readonly vocab: VocabService,
+    private readonly vocabAi: VocabAiService,
   ) {}
 
   /**
@@ -171,6 +176,7 @@ export class McpServerFactory {
       dump: this.brainDump,
       calendar: this.goalCalendar,
     });
+    registerVocabTools(add, userId, { vocab: this.vocab, ai: this.vocabAi });
     return server;
   }
 

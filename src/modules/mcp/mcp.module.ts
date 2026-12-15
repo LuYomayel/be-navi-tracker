@@ -22,6 +22,7 @@ import { MercadoPagoModule } from '../mercadopago/mercadopago.module';
 import { SweatTestModule } from '../sweat-test/sweat-test.module';
 import { SleepModule } from '../sleep/sleep.module';
 import { PrintingModule } from '../printing/printing.module';
+import { VocabModule } from '../vocab/vocab.module';
 
 import { McpController } from './mcp.controller';
 import { OAuthController } from './oauth.controller';
@@ -66,6 +67,7 @@ import { McpServerFactory } from './mcp-server.factory';
     SweatTestModule,
     SleepModule,
     PrintingModule,
+    VocabModule,
   ],
   controllers: [McpController, OAuthController],
   providers: [McpAuthService, McpServerFactory, PrismaService],

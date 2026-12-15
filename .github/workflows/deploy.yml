@@ -54,7 +54,9 @@ jobs:
             git reset --hard origin/main
 
             echo "📦 Instalando dependencias..."
-            npm install
+            # onnxruntime-node (evaluacion de pronunciacion) corre en CPU: sin
+            # esto su postinstall baja los binarios de CUDA, que pesan cientos de MB.
+            ONNXRUNTIME_NODE_INSTALL=skip npm install
 
             echo "🔧 Prisma generate..."
             npx prisma generate

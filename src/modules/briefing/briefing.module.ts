@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { VocabModule } from '../vocab/vocab.module';
 import { PrismaService } from '../../config/prisma.service';
 import { DayScoreModule } from '../day-score/day-score.module';
 import { NutritionModule } from '../nutrition/nutrition.module';
@@ -33,6 +34,7 @@ import { BriefingCronService } from './briefing-cron.service';
     TrelloModule,
     AICostModule,
     DeviceTokensModule,
+    VocabModule,
   ],
   controllers: [BriefingController],
   providers: [

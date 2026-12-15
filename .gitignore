@@ -58,3 +58,6 @@ ecosystem.config.js
 
 # Fotos subidas (catalogo 3D): archivos de usuario, nunca al repo
 uploads/
+
+# Modelo de fonemas (evaluacion de pronunciacion): se baja solo
+models/

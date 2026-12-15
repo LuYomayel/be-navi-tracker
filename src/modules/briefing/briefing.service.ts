@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import OpenAI from 'openai';
+import { VocabService } from '../vocab/vocab.service';
 import { PrismaService } from '../../config/prisma.service';
 import { DayScoreService } from '../day-score/day-score.service';
 import { NutritionService } from '../nutrition/nutrition.service';
@@ -31,6 +32,17 @@ export interface BriefingContent {
   tasks: { title: string; priority?: string; done: boolean }[];
   hydration: { glasses: number } | null;
   goal: { name?: string; percentage: number; remainingUsd: number } | null;
+  /** Ingles: palabras de ayer para releer, repaso pendiente y clase de hoy. */
+  english?: {
+    yesterday: {
+      term: string;
+      phrase: string | null;
+      meaning: string | null;
+      audioUrl: string | null;
+    }[];
+    due: number;
+    classToday: { term: string; sentences: string[] }[];
+  } | null;
 }
 
 const STATUS_LABEL: Record<string, string> = {
@@ -58,6 +70,7 @@ export class BriefingService {
     private readonly aiCost: AICostService,
     private readonly email: EmailService,
     private readonly push: PushService,
+    private readonly vocab: VocabService,
   ) {
     if (process.env.OPENAI_API_KEY) {
       this.openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
@@ -143,6 +156,7 @@ export class BriefingService {
       goalProgress,
       calEvents,
       tickets,
+      english,
     ] = await Promise.all([
       this.dayScore.getOrCalculate(userId, date).catch(() => null),
       this.nutrition.getDailyNutritionBalance(userId, date).catch(() => null),
@@ -152,6 +166,7 @@ export class BriefingService {
       this.goal.getProgress(userId).catch(() => null),
       this.calendar.getEvents(userId, date, date).catch(() => [] as any[]),
       this.trello.getTicketsSummary().catch(() => null),
+      this.vocab.briefingSummary(userId, date).catch(() => null),
     ]);
 
     const habits = (allHabits as any[])
@@ -214,6 +229,7 @@ export class BriefingService {
             remainingUsd: (goalProgress as any).remainingUsd ?? 0,
           }
         : null,
+      english: english ?? null,
     };
   }
 
@@ -321,6 +337,24 @@ export class BriefingService {
       );
     }
 
+    if (c.english) {
+      const e = c.english;
+      L.push('', '🇬🇧 Inglés:');
+      if (e.classToday.length) {
+        L.push('  Hoy hay clase. Para usar:');
+        for (const w of e.classToday)
+          L.push(`    ${w.term}${w.sentences[0] ? ` — ${w.sentences[0]}` : ''}`);
+      }
+      if (e.yesterday.length) {
+        L.push('  Palabras de ayer (releelas y armá una frase con cada una):');
+        for (const w of e.yesterday)
+          L.push(
+            `    ${w.term}${w.meaning ? `: ${w.meaning}` : ''}${w.phrase ? ` — "${w.phrase}"` : ''}`,
+          );
+      }
+      if (e.due) L.push(`  ${e.due} para repasar hoy.`);
+    }
+
     return L.join('\n');
   }
 
@@ -374,6 +408,31 @@ export class BriefingService {
          <p style="margin:4px 0">${c.goal.percentage}% — faltan USD ${Math.round(c.goal.remainingUsd)}</p>`
       : '';
 
+    let englishHtml = '';
+    if (c.english) {
+      const e = c.english;
+      const classHtml = e.classToday.length
+        ? `<p style="margin:8px 0 4px;color:#f59e0b">Hoy hay clase. Para usar:</p><ul style="padding-left:18px;margin:4px 0">${e.classToday
+            .map(
+              (w) =>
+                `<li style="margin:4px 0"><b>${esc(w.term)}</b>${w.sentences[0] ? ` — <i>${esc(w.sentences[0])}</i>` : ''}</li>`,
+            )
+            .join('')}</ul>`
+        : '';
+      const yesterdayHtml = e.yesterday.length
+        ? `<p style="margin:8px 0 4px;color:#94a3b8">Palabras de ayer: releelas y armá una frase con cada una.</p><ul style="padding-left:18px;margin:4px 0">${e.yesterday
+            .map(
+              (w) =>
+                `<li style="margin:6px 0"><b>${esc(w.term)}</b>${w.meaning ? `: ${esc(w.meaning)}` : ''}${w.phrase ? `<br><i style="color:#cbd5e1">"${esc(w.phrase)}"</i>` : ''}${w.audioUrl ? ` <a href="${esc(w.audioUrl)}" style="color:#818cf8">🔊 escuchar</a>` : ''}</li>`,
+            )
+            .join('')}</ul>`
+        : '';
+      const dueHtml = e.due
+        ? `<p style="margin:8px 0">${e.due} para repasar hoy.</p>`
+        : '';
+      englishHtml = `<h3 style="margin:18px 0 4px">🇬🇧 Inglés</h3>${classHtml}${yesterdayHtml}${dueHtml}`;
+    }
+
     const scoreBadge = c.score
       ? `<span style="background:#6366f1;color:#fff;border-radius:999px;padding:4px 12px;font-size:14px">Día ${c.score.percentage}% · ${STATUS_LABEL[c.score.status] || c.score.status}</span>`
       : '';
@@ -395,6 +454,7 @@ export class BriefingService {
       <h3 style="margin:18px 0 4px">✅ Tareas de hoy</h3>${tasksHtml}
       ${nutritionHtml}
       ${hydrationHtml}
+      ${englishHtml}
       ${goalHtml}
       <p style="margin:24px 0 0;color:#64748b;font-size:12px">— NaviTracker</p>
     </div>

@@ -37,6 +37,7 @@ import { GoalModule } from './modules/goal/goal.module';
 import { BriefingModule } from './modules/briefing/briefing.module';
 import { DeviceTokensModule } from './modules/device-tokens/device-tokens.module';
 import { PrintingModule } from './modules/printing/printing.module';
+import { VocabModule } from './modules/vocab/vocab.module';
 @Module({
   imports: [
     ThrottlerModule.forRoot([{
@@ -76,6 +77,7 @@ import { PrintingModule } from './modules/printing/printing.module';
     MercadoPagoModule,
     QuickActionsModule,
     PrintingModule,
+    VocabModule,
   ],
   controllers: [AppController],
   providers: [

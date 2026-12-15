@@ -39,9 +39,11 @@
     "googleapis": "^144.0.0",
     "mysql2": "^3.14.1",
     "node-fetch": "^2.7.0",
+    "onnxruntime-node": "^1.31.1",
     "openai": "^5.7.0",
     "passport": "^0.7.0",
     "passport-jwt": "^4.0.1",
+    "phonemizer": "^1.2.1",
     "reflect-metadata": "^0.1.13",
     "rxjs": "^7.8.1",
     "zod": "^3.25.76"

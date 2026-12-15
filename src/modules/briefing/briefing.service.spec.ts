@@ -10,6 +10,7 @@ import { GoalService } from '../goal/goal.service';
 import { CalendarService } from '../calendar/calendar.service';
 import { TrelloService } from '../trello/trello.service';
 import { AICostService } from '../ai-cost/ai-cost.service';
+import { VocabService } from '../vocab/vocab.service';
 import { EmailService } from './email.service';
 import { PushService } from '../device-tokens/push.service';
 
@@ -17,6 +18,7 @@ describe('BriefingService', () => {
   let service: BriefingService;
   let prisma: any;
   let email: any;
+  let vocab: any;
   const OLD_ENV = process.env;
 
   const userId = 'u1';
@@ -27,6 +29,7 @@ describe('BriefingService', () => {
   });
 
   beforeEach(async () => {
+    vocab = { briefingSummary: jest.fn().mockResolvedValue(null) };
     // Sin OpenAI en tests: la narrativa queda null (determinístico, sin red).
     process.env = { ...OLD_ENV };
     delete process.env.OPENAI_API_KEY;
@@ -123,6 +126,7 @@ describe('BriefingService', () => {
           useValue: { logFromCompletion: jest.fn().mockResolvedValue(undefined) },
         },
         { provide: EmailService, useValue: email },
+        { provide: VocabService, useValue: vocab },
         {
           provide: PushService,
           useValue: { sendToUser: jest.fn().mockResolvedValue(0) },
@@ -195,6 +199,47 @@ describe('BriefingService', () => {
 
       expect(email.send).not.toHaveBeenCalled();
       expect(res.emailSent).toBe(false);
+    });
+  });
+
+  describe('ingles', () => {
+    const english = {
+      yesterday: [
+        {
+          term: 'thorough',
+          phrase: 'She did a thorough job.',
+          meaning: 'a fondo',
+          audioUrl: 'https://api.test/uploads/vocab/w1-term.mp3',
+        },
+      ],
+      due: 3,
+      classToday: [{ term: 'reckon', sentences: ['I reckon so.'] }],
+    };
+
+    it('suma las palabras de ayer, el repaso y la clase al mail', async () => {
+      vocab.briefingSummary.mockResolvedValue(english);
+      await service.generate(userId, date);
+      expect(vocab.briefingSummary).toHaveBeenCalledWith(userId, date);
+      const args = prisma.briefing.upsert.mock.calls[0][0];
+      expect(args.create.text).toContain('🇬🇧 Inglés');
+      expect(args.create.text).toContain('thorough: a fondo');
+      expect(args.create.text).toContain('3 para repasar hoy');
+      expect(args.create.text).toContain('reckon — I reckon so.');
+      expect(args.create.html).toContain('w1-term.mp3');
+      expect(args.create.html).toContain('Hoy hay clase');
+    });
+
+    it('sin nada de ingles no agrega la seccion', async () => {
+      await service.generate(userId, date);
+      const args = prisma.briefing.upsert.mock.calls[0][0];
+      expect(args.create.text).not.toContain('Inglés');
+      expect(args.create.html).not.toContain('Inglés');
+    });
+
+    it('si el modulo de ingles falla el briefing sale igual', async () => {
+      vocab.briefingSummary.mockRejectedValue(new Error('db'));
+      const b = await service.generate(userId, date);
+      expect(b.id).toBe('b1');
     });
   });
 
