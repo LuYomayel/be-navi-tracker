@@ -87,7 +87,10 @@ export function registerVocabTools(
         termino: z.string().describe('La palabra o expresión en inglés'),
         frase: z.string().optional().describe('Frase exacta donde la leyó'),
         fuente: z.string().optional().describe('De qué lectura salió (libro, artículo, serie)'),
-        significado: z.string().optional().describe('Significado, en palabras del usuario'),
+        significado: z
+          .string()
+          .optional()
+          .describe('Significado, en palabras del usuario. Si no se pasa, lo completa la IA en castellano (según la frase, si vino)'),
         ejemplo: z.string().optional().describe('Ejemplo propio, en inglés'),
         tipo: z.enum(Object.keys(TIPO) as [string, ...string[]]).optional(),
         clase: z

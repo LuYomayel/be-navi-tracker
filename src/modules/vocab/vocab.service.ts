@@ -10,6 +10,7 @@ import { GoalService } from '../goal/goal.service';
 import { addDays } from '../goal/goal-progress';
 import { getLocalDateString } from '../../common/utils/date.utils';
 import { VocabAudioService } from './vocab-audio.service';
+import { VocabAiService } from './vocab-ai.service';
 import {
   MAX_SECONDS,
   PronunciationEngine,
@@ -81,6 +82,7 @@ export class VocabService {
     private readonly goals: GoalService,
     private readonly audio: VocabAudioService,
     private readonly engine: PronunciationEngine,
+    private readonly ai: VocabAiService,
   ) {}
 
   /** La palabra como la ven la app y las tools: con los links al audio. */
@@ -190,9 +192,40 @@ export class VocabService {
       });
     }
 
-    word = await this.withAudio(userId, word);
+    // Significado y audio en paralelo: los dos son a prueba de fallos.
+    const [meaning, withAudio] = await Promise.all([
+      this.autoMeaning(userId, word),
+      this.withAudio(userId, word),
+    ]);
+    word = withAudio;
+    if (meaning) {
+      await this.prisma.vocabWord.update({
+        where: { id: word.id },
+        data: { meaning },
+      });
+      word = { ...word, meaning };
+    }
     await this.markHabit(userId, today);
     return { created: !existing, word: this.view(word) };
+  }
+
+  /**
+   * Si la palabra no tiene significado se lo pide a la IA. Si la IA falla la
+   * palabra queda guardada igual, sin significado: nunca uno inventado.
+   */
+  private async autoMeaning(userId: string, word: any): Promise<string | null> {
+    if (word.meaning) return null;
+    try {
+      return await this.ai.explainMeaning(userId, {
+        term: word.term,
+        phrase: word.sourcePhrase,
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Sin significado para "${word.term}": ${(err as Error).message}`,
+      );
+      return null;
+    }
   }
 
   /** Audio a prueba de fallos: si ElevenLabs no responde, la palabra queda igual. */

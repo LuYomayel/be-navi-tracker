@@ -3,6 +3,7 @@ import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { VocabService } from './vocab.service';
 import { VocabAudioService } from './vocab-audio.service';
 import { PronunciationEngine } from './pronunciation-engine';
+import { VocabAiService } from './vocab-ai.service';
 import { PrismaService } from '../../config/prisma.service';
 import { CompletionsService } from '../completions/completions.service';
 import { GoalService } from '../goal/goal.service';
@@ -18,6 +19,7 @@ describe('VocabService', () => {
   let goals: any;
   let audio: any;
   let engine: any;
+  let ai: any;
 
   const userId = 'user-1';
   const word = (over: Record<string, any> = {}) => ({
@@ -95,6 +97,7 @@ describe('VocabService', () => {
       expected: jest.fn().mockResolvedValue(['wˈɔːtə']),
       recognize: jest.fn().mockResolvedValue(['w', 'ɔː', 't', 'ə']),
     };
+    ai = { explainMeaning: jest.fn().mockResolvedValue('aunque, si bien') };
 
     const mod = await Test.createTestingModule({
       providers: [
@@ -104,6 +107,7 @@ describe('VocabService', () => {
         { provide: GoalService, useValue: goals },
         { provide: VocabAudioService, useValue: audio },
         { provide: PronunciationEngine, useValue: engine },
+        { provide: VocabAiService, useValue: ai },
       ],
     }).compile();
     service = mod.get(VocabService);
@@ -126,6 +130,55 @@ describe('VocabService', () => {
           nextReviewDate: '2026-12-16',
         }),
       });
+    });
+
+    it('sin significado lo completa la IA, segun la frase donde aparecio', async () => {
+      const r = await service.addWord(userId, {
+        term: 'albeit',
+        sourcePhrase: 'He nods, albeit hesitantly.',
+      });
+      expect(ai.explainMeaning).toHaveBeenCalledWith(userId, {
+        term: 'albeit',
+        phrase: 'He nods, albeit hesitantly.',
+      });
+      expect(prisma.vocabWord.update).toHaveBeenCalledWith({
+        where: { id: 'w1' },
+        data: { meaning: 'aunque, si bien' },
+      });
+      expect(r.word.meaning).toBe('aunque, si bien');
+    });
+
+    it('si el usuario mando el significado no se lo pide a la IA', async () => {
+      const r = await service.addWord(userId, {
+        term: 'albeit',
+        meaning: 'aunque',
+      });
+      expect(ai.explainMeaning).not.toHaveBeenCalled();
+      expect(r.word.meaning).toBe('aunque');
+    });
+
+    it('una ya guardada con significado no se vuelve a explicar', async () => {
+      prisma.vocabWord.findMany.mockResolvedValue([word()]);
+      await service.addWord(userId, { term: 'thorough' });
+      expect(ai.explainMeaning).not.toHaveBeenCalled();
+    });
+
+    it('una ya guardada sin significado se completa al volver a cargarla', async () => {
+      prisma.vocabWord.findMany.mockResolvedValue([word({ meaning: null })]);
+      const r = await service.addWord(userId, { term: 'thorough' });
+      expect(ai.explainMeaning).toHaveBeenCalledWith(userId, {
+        term: 'thorough',
+        phrase: 'She did a thorough job.',
+      });
+      expect(r.word.meaning).toBe('aunque, si bien');
+    });
+
+    it('si la IA falla la palabra se guarda igual, sin significado', async () => {
+      ai.explainMeaning.mockRejectedValue(new Error('IA caida'));
+      const r = await service.addWord(userId, { term: 'albeit' });
+      expect(r.created).toBe(true);
+      expect(r.word.meaning ?? null).toBeNull();
+      expect(prisma.vocabWord.update).not.toHaveBeenCalled();
     });
 
     it('exige el termino', async () => {

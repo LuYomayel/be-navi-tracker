@@ -6,9 +6,70 @@ import {
   parseSpeakingFeedback,
   parseUsageNote,
   parsePronunciationTips,
+  parseMeaning,
 } from './vocab-ai.service';
 
 describe('vocab-ai', () => {
+  describe('parseMeaning', () => {
+    it('devuelve el significado limpio', () => {
+      expect(parseMeaning('{"meaning":"  a fondo, completo  "}')).toBe(
+        'a fondo, completo',
+      );
+    });
+
+    it('respuesta rota o vacia: null, nunca un texto inventado', () => {
+      expect(parseMeaning('no es json')).toBeNull();
+      expect(parseMeaning('{"meaning":"   "}')).toBeNull();
+      expect(parseMeaning('{}')).toBeNull();
+    });
+  });
+
+  describe('explainMeaning', () => {
+    const aiCost = { logFromCompletion: jest.fn() };
+    const build = (create: jest.Mock) => {
+      const s = new VocabAiService({} as any, aiCost as any);
+      (s as any).openai = { chat: { completions: { create } } };
+      return s;
+    };
+
+    beforeEach(() => jest.clearAllMocks());
+
+    it('manda el termino y la frase, devuelve el significado y loguea el costo', async () => {
+      const create = jest.fn().mockResolvedValue({
+        choices: [{ message: { content: '{"meaning":"aunque con dudas"}' } }],
+      });
+      const r = await build(create).explainMeaning('u1', {
+        term: 'albeit',
+        phrase: 'He nods, albeit hesitantly.',
+      });
+      expect(r).toBe('aunque con dudas');
+      const sent = JSON.stringify(create.mock.calls[0][0].messages);
+      expect(sent).toContain('albeit');
+      expect(sent).toContain('He nods, albeit hesitantly.');
+      expect(aiCost.logFromCompletion).toHaveBeenCalledWith(
+        'u1',
+        'vocab-meaning',
+        expect.anything(),
+      );
+    });
+
+    it('sin frase igual explica el termino', async () => {
+      const create = jest.fn().mockResolvedValue({
+        choices: [{ message: { content: '{"meaning":"tarde (slang australiano)"}' } }],
+      });
+      expect(await build(create).explainMeaning('u1', { term: 'arvo' })).toBe(
+        'tarde (slang australiano)',
+      );
+    });
+
+    it('si la IA falla avisa, no inventa', async () => {
+      const create = jest.fn().mockRejectedValue(new Error('timeout'));
+      await expect(
+        build(create).explainMeaning('u1', { term: 'arvo' }),
+      ).rejects.toThrow(ServiceUnavailableException);
+    });
+  });
+
   describe('parseCandidates', () => {
     it('normaliza la lista y descarta lo que no tiene termino', () => {
       const r = parseCandidates(

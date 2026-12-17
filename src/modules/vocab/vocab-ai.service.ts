@@ -155,6 +155,11 @@ export function parsePronunciationTips(
   return out;
 }
 
+/** Significado que propone la IA. Si no vino nada usable, null: no se inventa. */
+export function parseMeaning(raw: string): string | null {
+  return str(parseObject(raw).meaning);
+}
+
 /** Frases por palabra, en el orden en que se pidieron. */
 export function parseSentences(
   raw: string,
@@ -259,6 +264,36 @@ Reglas:
     ];
     return parseCandidates(
       await this.ask(userId, 'vocab-extract', content, 5000, 'medium'),
+    );
+  }
+
+  /**
+   * Que significa una palabra o expresion recien cargada, en castellano. Si
+   * vino con la frase donde aparecio, explica ese uso y no otro.
+   */
+  async explainMeaning(
+    userId: string,
+    input: { term: string; phrase?: string | null },
+  ): Promise<string | null> {
+    this.client();
+    const phrase = str(input.phrase);
+    const prompt = `Sos profesor de ingles de un argentino con nivel avanzado.
+Explica que significa ${phrase ? `"${input.term}" en esta frase: "${phrase}"` : `"${input.term}"`}.
+Si es una frase entera, explica la frase completa.
+
+Devolve SOLO un objeto JSON: {"meaning":"..."}
+Reglas para "meaning":
+- En castellano rioplatense, corto: la traduccion natural (como lo diria un argentino) y, si hace falta, una aclaracion de uso o registro (formal, slang, britanico/australiano). Maximo 25 palabras.
+- Si tiene varios sentidos, el que corresponde ${phrase ? 'a la frase' : 'al uso mas comun'}.
+- Sin simbolos foneticos.`;
+    return parseMeaning(
+      await this.ask(
+        userId,
+        'vocab-meaning',
+        [{ type: 'text', text: prompt }],
+        400,
+        'low',
+      ),
     );
   }
 
