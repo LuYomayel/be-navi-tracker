@@ -6,6 +6,20 @@ import { XpAction } from '../xp/dto/xp.dto';
 
 const CACHE_TTL_MS = 30_000; // 30 seconds
 
+/**
+ * Los últimos días se recalculan siempre al leerlos: es normal cargar hoy la
+ * cena o un hábito de ayer. Más atrás vale lo guardado, porque recalcular usa
+ * los hábitos ACTUALES y cambiaría la historia.
+ */
+export const RECALC_WINDOW_DAYS = 7;
+
+/** Suma (o resta) días a una fecha YYYY-MM-DD. */
+export function shiftDate(date: string, days: number): string {
+  const d = new Date(`${date}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().split('T')[0];
+}
+
 /** Piso para dar el sueño por cumplido en el día ganado. */
 export const SLEEP_GOAL_MINUTES = 7 * 60;
 
@@ -197,15 +211,21 @@ export class DayScoreService {
       });
 
       if (!existingXpLog) {
-        await this.xpService.addXp(userId, {
-          action,
-          xpAmount,
-          description:
-            status === 'won'
-              ? `Dia ganado: ${date}`
-              : `Dia parcial (${percentage}%): ${date}`,
-          metadata: { date, percentage },
-        });
+        // Con la fecha del día: si no, el log queda con la de hoy, el dedupe de
+        // arriba no lo encuentra y cada recálculo de un día pasado suma XP.
+        await this.xpService.addXp(
+          userId,
+          {
+            action,
+            xpAmount,
+            description:
+              status === 'won'
+                ? `Dia ganado: ${date}`
+                : `Dia parcial (${percentage}%): ${date}`,
+            metadata: { date, percentage },
+          },
+          date,
+        );
       }
     }
 
@@ -225,7 +245,10 @@ export class DayScoreService {
       return await this.calculate(userId, date);
     }
 
-    // For past days, use DB cache
+    // Recent past days can still change: recalculate them
+    if (this.isRecent(date, today)) return await this.calculate(userId, date);
+
+    // For older days, use DB cache
     const cached = await this.prisma.dayScore.findUnique({
       where: { userId_date: { userId, date } },
     });
@@ -269,8 +292,8 @@ export class DayScoreService {
           reflectionLogged: false,
           hydrationLogged: false,
         });
-      } else if (date === today) {
-        // Always recalculate today
+      } else if (date === today || this.isRecent(date, today)) {
+        // Always recalculate today and the last days
         const score = await this.calculate(userId, date);
         result.push(score);
       } else if (scoreMap.has(date)) {
@@ -382,6 +405,10 @@ export class DayScoreService {
       bestStreak,
       lastWonDate: scores.find((s) => s.status === 'won')?.date,
     };
+  }
+
+  private isRecent(date: string, today: string): boolean {
+    return date < today && date >= shiftDate(today, -RECALC_WINDOW_DAYS);
   }
 
   private generateDateRange(from: string, to: string): string[] {
