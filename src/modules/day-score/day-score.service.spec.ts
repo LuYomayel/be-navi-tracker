@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { DayScoreService } from './day-score.service';
+import { DayScoreService, RECALC_WINDOW_DAYS } from './day-score.service';
 import { PrismaService } from '../../config/prisma.service';
 import { getLocalDateString } from '../../common/utils/date.utils';
 import { XpService } from '../xp/xp.service';
@@ -259,12 +259,18 @@ describe('DayScoreService', () => {
 
       await service.calculate(userId, '2026-03-15');
 
-      expect(xpService.addXp).toHaveBeenCalledWith(userId, {
-        action: 'day_won',
-        xpAmount: 25,
-        description: 'Dia ganado: 2026-03-15',
-        metadata: { date: '2026-03-15', percentage: 100 },
-      });
+      // La fecha va como tercer argumento: el log de XP queda en ese dia y el
+      // dedupe lo encuentra la proxima vez.
+      expect(xpService.addXp).toHaveBeenCalledWith(
+        userId,
+        {
+          action: 'day_won',
+          xpAmount: 25,
+          description: 'Dia ganado: 2026-03-15',
+          metadata: { date: '2026-03-15', percentage: 100 },
+        },
+        '2026-03-15',
+      );
     });
 
     it('should not award XP if already exists for that day', async () => {
@@ -409,6 +415,33 @@ describe('DayScoreService', () => {
       expect(prisma.activity.findMany).not.toHaveBeenCalled();
     });
 
+    it('recalcula ayer aunque haya un score guardado a mitad del dia', async () => {
+      (prisma.dayScore.findUnique as jest.Mock).mockResolvedValue({
+        ...mockDayScore,
+        percentage: 0,
+        status: 'lost',
+      });
+      (prisma.nutritionAnalysis.count as jest.Mock).mockResolvedValue(4);
+      (prisma.dayScore.upsert as jest.Mock).mockImplementation((args) =>
+        Promise.resolve({ id: 'score-1', userId, ...args.update }),
+      );
+
+      const result = await service.getOrCalculate(userId, localDaysAgo(1));
+
+      expect(result.nutritionLogged).toBe(true);
+      expect(result.percentage).toBe(25);
+    });
+
+    it('fuera de la ventana usa lo guardado, dentro recalcula', async () => {
+      (prisma.dayScore.findUnique as jest.Mock).mockResolvedValue(mockDayScore);
+
+      await service.getOrCalculate(userId, localDaysAgo(RECALC_WINDOW_DAYS + 1));
+      expect(prisma.activity.findMany).not.toHaveBeenCalled();
+
+      await service.getOrCalculate(userId, localDaysAgo(RECALC_WINDOW_DAYS));
+      expect(prisma.activity.findMany).toHaveBeenCalledTimes(1);
+    });
+
     it('should calculate when no cache exists for past days', async () => {
       (prisma.dayScore.findUnique as jest.Mock).mockResolvedValue(null);
       (prisma.dayScore.upsert as jest.Mock).mockImplementation(
@@ -474,6 +507,22 @@ describe('DayScoreService', () => {
       expect(result[0].habitsTotal).toBe(0);
       expect(result[0].nutritionLogged).toBe(false);
       expect(result[0].hydrationLogged).toBe(false);
+    });
+
+    it('recalcula los ultimos dias aunque esten guardados', async () => {
+      const yesterday = localDaysAgo(1);
+      (prisma.dayScore.findMany as jest.Mock).mockResolvedValue([
+        { ...mockDayScore, date: yesterday, percentage: 0, status: 'lost' },
+      ]);
+      (prisma.nutritionAnalysis.count as jest.Mock).mockResolvedValue(4);
+      (prisma.dayScore.upsert as jest.Mock).mockImplementation((args) =>
+        Promise.resolve({ id: 'score-1', userId, ...args.update }),
+      );
+
+      const result = await service.getRange(userId, yesterday, yesterday);
+
+      expect(result).toHaveLength(1);
+      expect(result[0].percentage).toBe(25);
     });
 
     it('should use cached scores for past dates', async () => {
