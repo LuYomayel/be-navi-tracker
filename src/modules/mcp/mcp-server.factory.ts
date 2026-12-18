@@ -94,6 +94,22 @@ type ToolConfig = {
   inputSchema?: Record<string, z.ZodTypeAny>;
 };
 
+/**
+ * Tools que solo leen. Se publican con `readOnlyHint` para que los clientes MCP
+ * (ej: el widget de iPhone) puedan llamarlas solos, sin pedir un toque.
+ * `get_resumen_dia` recalcula el day score (y el XP del dia, una sola vez por
+ * accion): son datos derivados, no toca nada de lo que carga el usuario.
+ */
+export const READ_ONLY_TOOLS = new Set<string>([
+  'get_plan_hoy',
+  'get_resumen_dia',
+  'get_hidratacion_recomendada',
+  'list_comidas_guardadas',
+  'list_gastos',
+  'list_objetivos',
+  'ventas_3d',
+]);
+
 @Injectable()
 export class McpServerFactory {
   private readonly logger = new Logger(McpServerFactory.name);
@@ -144,7 +160,10 @@ export class McpServerFactory {
       config: ToolConfig,
       handler: (args: any) => Promise<any>,
     ) => {
-      (server.registerTool as any)(name, config, async (args: any) => {
+      const published = READ_ONLY_TOOLS.has(name)
+        ? { ...config, annotations: { readOnlyHint: true } }
+        : config;
+      (server.registerTool as any)(name, published, async (args: any) => {
         try {
           return await handler(args || {});
         } catch (err) {
